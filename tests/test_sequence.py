@@ -48,6 +48,19 @@ def test_station_4_pass1_and_pass2():
     assert get_slot(23).target_house == "high" and get_slot(23).pair_position == 2
 
 
+def test_station_5_high_then_low_is_reverse():
+    from skeet_tracker.sequence import order_for_shot, pair_order
+
+    assert pair_order(3, "high") == "regular"
+    assert pair_order(3, "low") == "reverse"
+    assert pair_order(5, "low") == "regular"
+    assert pair_order(5, "high") == "reverse"
+    assert order_for_shot(5, "low", 2) == "reverse"
+    assert order_for_shot(3, "high", 2) == "reverse"
+    assert pair_order(4, "low") == "regular"
+    assert pair_order(4, "high") == "regular"
+
+
 def test_station_8_singles():
     assert get_slot(24).station == 8 and get_slot(24).target_house == "high"
     assert get_slot(25).station == 8 and get_slot(25).target_house == "low"

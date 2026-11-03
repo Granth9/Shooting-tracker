@@ -6,6 +6,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from skeet_tracker.sequence import pair_order
+
 
 @dataclass(frozen=True, slots=True)
 class DoublePair:
@@ -43,14 +45,11 @@ class MarkovDoublesResult:
         return self.n_hh + self.n_hm + self.n_mh + self.n_mm
 
 
-def pairs_from_shots(shots: Sequence[Mapping[str, Any]]) -> list[DoublePair]:
-    """
-    Extract double pairs from shot rows.
+def pair_details_from_shots(shots: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Pair each double's first target with the second on the same station.
 
-    Groups by (round_id, station, consecutive pair_position 1 then 2).
-    Expects keys: round_id, station, pair_position, is_hit, sequence_order.
+    Returns station plus both outcomes so the UI can explain pairs in plain language.
     """
-    # Collect first and second targets keyed for pairing
     by_round: dict[str, list[Mapping[str, Any]]] = {}
     for s in shots:
         if not s.get("is_double"):
@@ -58,8 +57,8 @@ def pairs_from_shots(shots: Sequence[Mapping[str, Any]]) -> list[DoublePair]:
         rid = str(s["round_id"])
         by_round.setdefault(rid, []).append(s)
 
-    pairs: list[DoublePair] = []
-    for rid, round_shots in by_round.items():
+    details: list[dict[str, Any]] = []
+    for round_shots in by_round.values():
         ordered = sorted(round_shots, key=lambda x: int(x["sequence_order"]))
         i = 0
         while i < len(ordered) - 1:
@@ -69,16 +68,28 @@ def pairs_from_shots(shots: Sequence[Mapping[str, Any]]) -> list[DoublePair]:
                 and int(b["pair_position"]) == 2
                 and int(a["station"]) == int(b["station"])
             ):
-                pairs.append(
-                    DoublePair(
-                        t1_hit=bool(a["is_hit"]),
-                        t2_hit=bool(b["is_hit"]),
-                    )
+                first_house = str(a.get("target_house") or "").lower()
+                details.append(
+                    {
+                        "station": int(a["station"]),
+                        "t1_hit": bool(a["is_hit"]),
+                        "t2_hit": bool(b["is_hit"]),
+                        "t1_house": first_house,
+                        "order": pair_order(int(a["station"]), first_house),
+                    }
                 )
                 i += 2
             else:
                 i += 1
-    return pairs
+    return details
+
+
+def pairs_from_shots(shots: Sequence[Mapping[str, Any]]) -> list[DoublePair]:
+    """Extract double pairs from shot rows."""
+    return [
+        DoublePair(t1_hit=p["t1_hit"], t2_hit=p["t2_hit"])
+        for p in pair_details_from_shots(shots)
+    ]
 
 
 def compute_markov(pairs: Iterable[DoublePair]) -> MarkovDoublesResult:

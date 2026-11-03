@@ -26,6 +26,23 @@ def test_markov_known_contingency():
     assert abs(m.or_double - 16.0) < 1e-9
 
 
+def test_reverse_pairs_stay_out_of_the_regular_order():
+    from skeet_tracker.analytics.markov import pair_details_from_shots
+
+    shots = [
+        {"round_id": "r", "station": 3, "sequence_order": 1, "pair_position": 1, "is_double": 1, "is_hit": 1, "target_house": "low"},
+        {"round_id": "r", "station": 3, "sequence_order": 2, "pair_position": 2, "is_double": 1, "is_hit": 0, "target_house": "high"},
+        {"round_id": "r", "station": 5, "sequence_order": 3, "pair_position": 1, "is_double": 1, "is_hit": 1, "target_house": "high"},
+        {"round_id": "r", "station": 5, "sequence_order": 4, "pair_position": 2, "is_double": 1, "is_hit": 1, "target_house": "low"},
+        {"round_id": "r", "station": 3, "sequence_order": 5, "pair_position": 1, "is_double": 1, "is_hit": 1, "target_house": "high"},
+        {"round_id": "r", "station": 3, "sequence_order": 6, "pair_position": 2, "is_double": 1, "is_hit": 1, "target_house": "low"},
+        {"round_id": "r", "station": 5, "sequence_order": 7, "pair_position": 1, "is_double": 1, "is_hit": 1, "target_house": "low"},
+        {"round_id": "r", "station": 5, "sequence_order": 8, "pair_position": 2, "is_double": 1, "is_hit": 0, "target_house": "high"},
+    ]
+    details = pair_details_from_shots(shots)
+    assert [p["order"] for p in details] == ["reverse", "reverse", "regular", "regular"]
+
+
 def test_pairs_from_shots_groups_doubles():
     shots = [
         {

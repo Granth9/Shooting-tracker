@@ -52,6 +52,46 @@ def _reverse_double(order: int, station: int, stage: int = 0) -> tuple[SequenceS
     )
 
 
+# First bird of the pair in a normal 25-target round.
+# Station 3 regular is high then low. Station 5 regular is low then high.
+# Station 4 is omitted: a normal round includes both orders.
+STANDARD_FIRST_HOUSE: dict[int, str] = {
+    1: "high",
+    2: "high",
+    3: "high",
+    5: "low",
+    6: "low",
+    7: "low",
+}
+
+
+def pair_order(station: int, first_house: str) -> str:
+    """Return 'regular' or 'reverse' for a double's first bird.
+
+    Reverse is the order shot less often: low then high on station 3,
+    high then low on station 5, and the same idea on 1, 2, 6, and 7.
+    Station 4 shoots both orders in a normal round, so both stay regular.
+    """
+    station_n = int(station)
+    house = (first_house or "").lower()
+    if station_n == 4 or house not in ("high", "low"):
+        return "regular"
+    expected = STANDARD_FIRST_HOUSE.get(station_n)
+    if expected is None:
+        return "regular"
+    return "regular" if house == expected else "reverse"
+
+
+def order_for_shot(station: int, house: str, pair_position: int) -> str | None:
+    """Pair order for one target. Singles return None."""
+    if pair_position == 1:
+        return pair_order(station, house)
+    if pair_position == 2:
+        first = "low" if house == "high" else "high"
+        return pair_order(station, first)
+    return None
+
+
 def _station_block_12(start: int, stage: int) -> tuple[SequenceSlot, ...]:
     """
     One finals block (12 targets): regular + reverse on stations 3, 4, and 5.

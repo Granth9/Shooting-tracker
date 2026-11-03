@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from datetime import date, datetime
 from typing import Any
 
 from skeet_tracker.analytics.diagnostics import compute_diagnostics
-from skeet_tracker.analytics.markov import compute_markov, pairs_from_shots
+from skeet_tracker.analytics.markov import (
+    compute_markov,
+    pair_details_from_shots,
+    pairs_from_shots,
+)
 from skeet_tracker.analytics.periodization import (
     BanisterParams,
     acwr_series,
@@ -31,6 +37,7 @@ from skeet_tracker.sequence import (
     FORMAT_ISSF_FINAL_36,
     FINAL_ELIMINATION_TARGETS,
     get_sequence,
+    order_for_shot,
 )
 
 
@@ -42,10 +49,10 @@ def _slot_label(s) -> str:
     house = s.target_house.capitalize()
     if s.pair_position == 0:
         kind = "Single"
-    elif s.pair_position == 1:
-        kind = "1st"
     else:
-        kind = "2nd"
+        order = order_for_shot(s.station, s.target_house, s.pair_position)
+        bird = "1st" if s.pair_position == 1 else "2nd"
+        kind = f"Reverse · {bird}" if order == "reverse" else bird
     label = f"St {s.station} · {house} · {kind}"
     if getattr(s, "stage", 0):
         label += f" · stage {s.stage}"
@@ -101,6 +108,85 @@ def compose_drill_payload(
     return compose_payload(blocks, name=name)
 
 
+def shot_volume(shots: list[dict[str, Any]]) -> dict[str, Any]:
+    """Lifetime and today shot counts across every logged session."""
+    today = date.today().isoformat()
+
+    def pack(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        n = len(rows)
+        hits = sum(1 for s in rows if s["is_hit"])
+        return {"shots": n, "hits": hits, "rate": (hits / n) if n else None}
+
+    by_day: dict[str, dict[str, Any]] = {}
+    by_station: dict[int, dict[str, Any]] = {}
+    today_rows: list[dict[str, Any]] = []
+    for s in shots:
+        day = str(s.get("timestamp") or "")[:10] or "unknown"
+        if day == today:
+            today_rows.append(s)
+        bucket = by_day.setdefault(
+            day, {"date": day, "shots": 0, "hits": 0, "round_shots": 0, "drill_shots": 0}
+        )
+        bucket["shots"] += 1
+        bucket["hits"] += 1 if s["is_hit"] else 0
+        if s.get("event_type") == "drill":
+            bucket["drill_shots"] += 1
+        else:
+            bucket["round_shots"] += 1
+        st = int(s["station"])
+        sb = by_station.setdefault(st, {"station": st, "n": 0, "hits": 0})
+        sb["n"] += 1
+        sb["hits"] += 1 if s["is_hit"] else 0
+
+    stations = []
+    for sb in by_station.values():
+        n = sb["n"]
+        stations.append(
+            {
+                **sb,
+                "misses": n - sb["hits"],
+                "hit_rate": (sb["hits"] / n) if n else None,
+            }
+        )
+    candidates = [s for s in stations if s["n"] >= 8 and s["misses"] > 0]
+    weakest = (
+        min(candidates, key=lambda s: (s["hit_rate"], -s["misses"], s["station"]))
+        if candidates
+        else None
+    )
+    days = sorted(by_day.values(), key=lambda d: d["date"])
+    return {
+        "lifetime": pack(shots),
+        "today": pack(today_rows),
+        "by_day": days[-14:],
+        "weakest_station": weakest,
+    }
+
+
+def fetch_day_notes(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute("SELECT note_date, notes FROM day_notes").fetchall()
+    return {str(r["note_date"]): r["notes"] or "" for r in rows}
+
+
+def save_day_note(conn: sqlite3.Connection, note_date: str, notes: str) -> dict[str, str]:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", note_date or ""):
+        raise ValueError("date must be YYYY-MM-DD")
+    text = (notes or "").strip()
+    now = datetime.now().isoformat(sep=" ", timespec="seconds")
+    conn.execute(
+        """
+        INSERT INTO day_notes (note_date, notes, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(note_date) DO UPDATE SET
+            notes = excluded.notes,
+            updated_at = excluded.updated_at
+        """,
+        (note_date, text, now),
+    )
+    conn.commit()
+    return {"note_date": note_date, "notes": text}
+
+
 def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     rounds = fetch_rounds(conn)
     shots = _rows(fetch_all_shots(conn))
@@ -116,7 +202,17 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             "diagnostics": None,
             "readiness": None,
             "recent_rounds": [],
+            "full_rounds": [],
+            "combined": None,
+            "combined_hits": 0,
+            "combined_shots": 0,
+            "full_round_rate": None,
+            "full_round_hits": 0,
+            "full_round_shots": 0,
             "competition_timeline": competition_timeline(conn),
+            "volume": shot_volume([]),
+            "day_notes": fetch_day_notes(conn),
+            "watch_targets": [],
         }
 
     # Overall excludes drills so competition form stays clean; include all for volume
@@ -128,7 +224,10 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         s = sum(int(r["shots"]) for r in rows)
         return h, s, (h / s if s else None)
 
-    total_hits, total_shots, overall = _rate(list(comp) if comp else list(rounds))
+    combined_hits, combined_shots, combined = _rate(list(rounds))
+    full_hits, full_shots, full_rate = _rate(comp)
+    # Keep `overall` as full rounds so older clients still mean practice/qual/final.
+    total_hits, total_shots, overall = full_hits, full_shots, full_rate
     drill_hits, drill_shots, drill_rate = _rate(drill_rounds)
 
     by_event: dict[str, dict[str, Any]] = {}
@@ -141,8 +240,8 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     for et, b in by_event.items():
         b["rate"] = b["hits"] / b["shots"] if b["shots"] else None
 
-    # Form uses competition sessions only (practice / qual / final)
-    rates = round_hit_rates(comp if comp else rounds)
+    # Full-round form stays on practice / qual / final, even when drills exist the same day.
+    rates = round_hit_rates(comp)
     recent = rates[-5:] if rates else []
     recent_form = sum(recent) / len(recent) if recent else None
 
@@ -158,25 +257,27 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         last_p = banister_performance(workloads, BanisterParams())[-1]
     prs = compute_prs(rates, acwr=last_acwr, banister_p=last_p)
 
-    recent_rounds = []
-    for r in list(rounds)[-10:][::-1]:
+    def _session(r) -> dict[str, Any]:
         shots_n = int(r["shots"])
         hits = int(r["hits"])
-        recent_rounds.append(
-            {
-                "round_id": r["round_id"],
-                "event_type": r["event_type"],
-                "format": r["format"] if "format" in r.keys() else "issf_25",
-                "drill_name": r["drill_name"] if "drill_name" in r.keys() else None,
-                "timestamp": r["timestamp"],
-                "hits": hits,
-                "shots": shots_n,
-                "rate": hits / shots_n if shots_n else None,
-                "location": r["location"],
-                "round_number": r["round_number"],
-                "wind_speed_mph": r["wind_speed_mph"],
-            }
-        )
+        return {
+            "round_id": r["round_id"],
+            "event_type": r["event_type"],
+            "format": r["format"] if "format" in r.keys() else "issf_25",
+            "drill_name": r["drill_name"] if "drill_name" in r.keys() else None,
+            "timestamp": r["timestamp"],
+            "hits": hits,
+            "shots": shots_n,
+            "rate": hits / shots_n if shots_n else None,
+            "location": r["location"],
+            "round_number": r["round_number"],
+            "wind_speed_mph": r["wind_speed_mph"],
+            "notes": r["notes"] if "notes" in r.keys() else None,
+        }
+
+    sessions = [_session(r) for r in list(rounds)[::-1]]
+    recent_rounds = sessions[:40]
+    full_rounds = [_session(r) for r in comp]
 
     return {
         "empty": False,
@@ -186,6 +287,13 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         "overall": overall,
         "overall_hits": total_hits,
         "overall_shots": total_shots,
+        "combined": combined,
+        "combined_hits": combined_hits,
+        "combined_shots": combined_shots,
+        "full_round_rate": full_rate,
+        "full_round_hits": full_hits,
+        "full_round_shots": full_shots,
+        "full_rounds": full_rounds,
         "drill_rate": drill_rate,
         "drill_hits": drill_hits,
         "drill_shots": drill_shots,
@@ -216,11 +324,81 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         },
         "recent_rounds": recent_rounds,
         "competition_timeline": competition_timeline(conn),
+        "volume": shot_volume(shots),
+        "day_notes": fetch_day_notes(conn),
+        "watch_targets": target_breakdown(shots)["focus"],
     }
 
 
 def competitions_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     return results_payload(conn)
+
+
+def target_breakdown(shots: list[dict[str, Any]]) -> dict[str, Any]:
+    """Split each station into high/low and, for pairs, first bird vs second bird."""
+    buckets: dict[tuple, dict[str, Any]] = {}
+    misses: list[dict[str, Any]] = []
+    for shot in shots:
+        house = str(shot.get("target_house") or "").lower()
+        if house not in ("high", "low") or shot.get("station") is None:
+            continue
+        station = int(shot["station"])
+        is_double = bool(shot.get("is_double"))
+        position = int(shot.get("pair_position") or 0)
+        if is_double and position in (1, 2):
+            kind = "double"
+            bird: int | None = position
+        else:
+            kind = "single"
+            bird = None
+        key = (station, house, kind, bird)
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "station": station,
+                "house": house,
+                "kind": kind,
+                "bird": bird,
+                "order": order_for_shot(station, house, position) if kind == "double" else None,
+                "hits": 0,
+                "n": 0,
+            }
+            buckets[key] = bucket
+        bucket["n"] += 1
+        if shot.get("is_hit"):
+            bucket["hits"] += 1
+        else:
+            misses.append(
+                {
+                    "timestamp": shot.get("timestamp"),
+                    "station": station,
+                    "house": house,
+                    "kind": kind,
+                    "bird": bird,
+                    "order": order_for_shot(station, house, position) if kind == "double" else None,
+                    "event_type": shot.get("event_type"),
+                    "drill_name": shot.get("drill_name"),
+                }
+            )
+    targets = []
+    for bucket in buckets.values():
+        n = bucket["n"]
+        bucket["misses"] = n - bucket["hits"]
+        bucket["hit_rate"] = bucket["hits"] / n if n else None
+        targets.append(bucket)
+    targets.sort(
+        key=lambda t: (
+            t["station"],
+            0 if t["kind"] == "single" else 1,
+            0 if t.get("order") != "reverse" else 1,
+            t["bird"] or 0,
+            t["house"],
+        )
+    )
+    focus = [t for t in targets if t["n"] >= 4 and t["misses"] > 0]
+    focus.sort(key=lambda t: (t["hit_rate"], -t["misses"], t["station"]))
+    misses.sort(key=lambda m: str(m.get("timestamp") or ""), reverse=True)
+    return {"targets": targets, "focus": focus[:3], "recent_misses": misses[:20]}
 
 
 def stations_payload(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -232,6 +410,9 @@ def stations_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             "most_shot": None,
             "least_shot": None,
             "total_shots": 0,
+            "targets": [],
+            "focus": [],
+            "recent_misses": [],
         }
 
     results = compute_sdi(shots)
@@ -280,25 +461,87 @@ def stations_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         least = None
 
     ranked_sdi = sorted(stations, key=lambda s: s["sdi"], reverse=True)
+    breakdown = target_breakdown(shots)
     return {
         "stations": ranked_sdi,
         "by_volume": by_volume,
         "most_shot": most,
         "least_shot": least,
         "total_shots": total,
+        "targets": breakdown["targets"],
+        "focus": breakdown["focus"],
+        "recent_misses": breakdown["recent_misses"],
+    }
+
+
+def _pair_group(details: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = {"hh": 0, "hm": 0, "mh": 0, "mm": 0}
+    by_station: dict[int, dict[str, int]] = {}
+    for pair in details:
+        if pair["t1_hit"] and pair["t2_hit"]:
+            counts["hh"] += 1
+        elif pair["t1_hit"] and not pair["t2_hit"]:
+            counts["hm"] += 1
+        elif not pair["t1_hit"] and pair["t2_hit"]:
+            counts["mh"] += 1
+        else:
+            counts["mm"] += 1
+        bucket = by_station.setdefault(
+            pair["station"],
+            {"station": pair["station"], "pairs": 0, "second_hits": 0, "lost_second": 0, "both_hit": 0},
+        )
+        bucket["pairs"] += 1
+        if pair["t2_hit"]:
+            bucket["second_hits"] += 1
+        if pair["t1_hit"] and pair["t2_hit"]:
+            bucket["both_hit"] += 1
+        if pair["t1_hit"] and not pair["t2_hit"]:
+            bucket["lost_second"] += 1
+    stations = []
+    for bucket in by_station.values():
+        n = bucket["pairs"]
+        stations.append(
+            {
+                **bucket,
+                "second_rate": bucket["second_hits"] / n if n else None,
+                "both_rate": bucket["both_hit"] / n if n else None,
+            }
+        )
+    stations.sort(key=lambda s: (s["both_rate"] if s["both_rate"] is not None else 1, -s["pairs"]))
+    first_hits = counts["hh"] + counts["hm"]
+    total = sum(counts.values())
+    return {
+        "total": total,
+        "counts": counts,
+        "first_hits": first_hits,
+        "second_after_hit": counts["hh"],
+        "second_after_hit_rate": (counts["hh"] / first_hits) if first_hits else None,
+        "by_station": stations,
     }
 
 
 def doubles_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     shots = _rows(fetch_all_shots(conn))
-    pairs = pairs_from_shots(shots)
-    if not pairs:
+    details = pair_details_from_shots(shots)
+    if not details:
         return {"empty": True}
+    pairs = pairs_from_shots(shots)
     m = compute_markov(pairs)
+    regular = _pair_group([p for p in details if p.get("order") != "reverse"])
+    reverse = _pair_group([p for p in details if p.get("order") == "reverse"])
+    combined = _pair_group(details)
+    after_hit = m.n_hh + m.n_hm
     return {
         "empty": False,
         "total_doubles": m.total_doubles,
         "counts": {"hh": m.n_hh, "hm": m.n_hm, "mh": m.n_mh, "mm": m.n_mm},
+        "second_after_hit": m.n_hh,
+        "first_hits": after_hit,
+        "second_after_hit_rate": (m.n_hh / after_hit) if after_hit else None,
+        "second_rate": m.e_t,
+        "by_station": combined["by_station"],
+        "regular": regular,
+        "reverse": reverse,
         "p_h_given_h": m.p_h_given_h,
         "p_m_given_h": m.p_m_given_h,
         "p_h_given_m": m.p_h_given_m,

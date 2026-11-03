@@ -1,6 +1,11 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+function setText(sel, text) {
+  const el = $(sel);
+  if (el) el.textContent = text;
+}
+
 function pct(rate) {
   if (rate == null || Number.isNaN(rate)) return "—";
   return `${(rate * 100).toFixed(1)}%`;
@@ -53,6 +58,7 @@ function showView(name) {
   });
   const loaders = {
     overview: loadOverview,
+    plan: loadPlan,
     log: ensureLogReady,
     results: loadResults,
     stations: loadStations,
@@ -60,6 +66,522 @@ function showView(name) {
     readiness: loadReadiness,
   };
   loaders[name]?.();
+}
+
+let planState = null;
+let pendingPlanTemplateId = "";
+
+/* ---------- Plan ---------- */
+function volumeBadge(dayType) {
+  if (dayType === "taper") return `<span class="vol-badge vol-taper">Taper</span>`;
+  if (dayType === "on_site") return `<span class="vol-badge vol-onsite">On-site</span>`;
+  if (dayType === "coach") return `<span class="vol-badge vol-coach">Coach</span>`;
+  if (dayType === "match") return `<span class="vol-badge vol-match">Match</span>`;
+  if (dayType === "dual_peak") return `<span class="vol-badge vol-dual_peak">Dual-peak</span>`;
+  if (dayType === "dress") return `<span class="vol-badge vol-dress">Dress</span>`;
+  if (dayType === "qual_125") return `<span class="vol-badge vol-qual_125">Qual 125</span>`;
+  const label = dayType === "high" ? "High" : dayType === "mid" ? "Mid" : "Low";
+  return `<span class="vol-badge vol-${dayType || "low"}">${label}</span>`;
+}
+
+function recountSessionShots(session) {
+  if (!session?.steps) return session;
+  const total = session.steps.reduce(
+    (sum, s) => sum + (Number(s.estimated_shots) || 0),
+    0
+  );
+  return { ...session, estimated_shots: total };
+}
+
+async function savePlanSessionDraft(card, session, { completed } = {}) {
+  const notesEl = $(".plan-session-notes", card);
+  const body = {
+    week_start: card.dataset.weekStart,
+    day_slot: Number(card.dataset.daySlot),
+    notes: notesEl?.value ?? "",
+  };
+  if (session) body.session = session;
+  if (completed !== undefined) body.completed = completed;
+  return api("/api/plan/session", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+function renderWeekPanel(week, key) {
+  if (!week) return "";
+  const focus = week.focus || {};
+  const days = (week.days || [])
+    .map((day, di) => {
+      const canEdit = !day.completed;
+      const stepList = day.session?.steps || [];
+      const stepCount = stepList.length;
+      const lockedCount = stepList.filter(
+        (x) => x.kind === "mobility" || x.kind === "warm_up"
+      ).length;
+      const steps = stepList
+        .map((s, si) => {
+          const shots =
+            s.kind === "mobility" || s.kind === "coach"
+              ? ""
+              : s.estimated_shots != null
+                ? `${s.estimated_shots} shots`
+                : "";
+          const startable = s.template_id && s.kind !== "break"
+            ? `<button type="button" class="btn btn-ghost btn-plan-start" data-week="${key}" data-day="${di}" data-step="${si}">Start</button>`
+            : s.kind === "full_round" || s.kind === "warm_up"
+              ? `<button type="button" class="btn btn-ghost btn-plan-round">Log round</button>`
+              : s.kind === "final" || s.kind === "final_seg"
+                ? `<button type="button" class="btn btn-ghost btn-plan-final">Log final</button>`
+                : s.kind === "break"
+                  ? `<span class="plan-break-tag">${s.duration_minutes ? `~${Math.round(s.duration_minutes / 60)}h rest` : "Rest gap"}</span>`
+                  : "";
+          const cleanBadge = s.clean_run
+            ? `<span class="clean-badge">Clean ${s.clean_needed || 1}×</span>`
+            : "";
+          const lockedStep = s.kind === "mobility" || s.kind === "warm_up";
+          const editControls =
+            canEdit && !lockedStep
+              ? `<div class="plan-step-edit" role="group" aria-label="Edit step">
+                <button type="button" class="btn btn-ghost btn-step-up" data-week="${key}" data-day="${di}" data-step="${si}" ${si <= lockedCount ? "disabled" : ""} title="Move up">↑</button>
+                <button type="button" class="btn btn-ghost btn-step-down" data-week="${key}" data-day="${di}" data-step="${si}" ${si >= stepCount - 1 ? "disabled" : ""} title="Move down">↓</button>
+                <button type="button" class="btn btn-ghost btn-step-remove" data-week="${key}" data-day="${di}" data-step="${si}" title="Remove step">✕</button>
+              </div>`
+              : lockedStep && canEdit
+                ? `<span class="plan-step-locked">Locked</span>`
+                : "";
+          const stepCls = [
+            "plan-step",
+            s.clean_run ? "is-pressure" : "",
+            s.kind === "mobility" ? "is-mobility" : "",
+            s.kind === "coach" ? "is-coach" : "",
+            s.kind === "break" ? "is-break" : "",
+            s.kind === "final_seg" ? "is-final-seg" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return `<li class="${stepCls}" data-step-index="${si}">
+            <div>
+              <strong>${s.title}</strong> ${cleanBadge}
+              <p class="plan-detail">${s.detail || ""}</p>
+              <p>${s.why || ""}</p>
+            </div>
+            <div class="plan-step-meta">
+              <span>${shots}</span>
+              ${startable}
+              ${editControls}
+            </div>
+          </li>`;
+        })
+        .join("");
+      const done = day.completed
+        ? `<span class="plan-done-badge">Done</span>`
+        : "";
+      const editedTag = day.edited && !day.completed
+        ? `<span class="plan-edited-badge">Edited</span>`
+        : "";
+      const freezeTag = day.note && day.note.includes("TECH FREEZE")
+        ? `<span class="plan-freeze-badge">Tech freeze</span>`
+        : "";
+      return `<article class="plan-day vol-${day.day_type}${day.completed ? " is-complete" : ""}${day.edited ? " is-edited" : ""}" data-week-start="${week.week_start || ""}" data-day-slot="${day.slot}" data-week-key="${key}" data-day-index="${di}">
+        <header class="plan-day-head">
+          <div>
+            <h3>${day.label} ${done} ${editedTag} ${freezeTag}</h3>
+            <p class="panel-note">${day.note || ""}</p>
+          </div>
+          <div class="plan-day-vol">
+            ${volumeBadge(day.day_type)}
+            <strong>${day.shot_label}</strong>
+            <span>shots · ~${day.session?.estimated_shots ?? "—"} planned</span>
+          </div>
+        </header>
+        <ol class="plan-steps">${steps}</ol>
+        <footer class="plan-day-wrap">
+          <label class="plan-session-note">
+            <span>Session notes</span>
+            <textarea class="plan-session-notes" rows="2" placeholder="How did it feel? What stuck?">${escapeText(day.session_notes || "")}</textarea>
+          </label>
+          <div class="plan-day-actions">
+            <button type="button" class="btn btn-ghost btn-plan-add-drill">Add a drill</button>
+            <button type="button" class="btn ${day.completed ? "btn-ghost" : "btn-primary"} btn-plan-complete">${day.completed ? "Mark incomplete" : "Complete"}</button>
+          </div>
+        </footer>
+      </article>`;
+    })
+    .join("");
+  const dayCount = week.days?.length || 3;
+  const dayNums = Array.from({ length: dayCount }, (_, i) => i + 1).join(" · ");
+  const stab = week.stability;
+  const stabDone = stab?.completed_count ?? 0;
+  const stabTotal = stab?.sessions_per_week ?? (stab?.items || []).length;
+  const stabilityPanel = stab
+    ? `<section class="plan-stability" aria-label="Off-range stability" data-week-start="${week.week_start || ""}">
+        <h3 class="plan-stability-title">${escapeText(stab.title || "Off-range · stability & balance")}
+          <span class="plan-stability-progress">${stabDone}/${stabTotal} done</span>
+        </h3>
+        <p class="panel-note">${escapeText(stab.note || "")}</p>
+        <ul class="plan-stability-list">
+          ${(stab.items || [])
+            .map(
+              (it) => `<li class="plan-stability-item${it.completed ? " is-complete" : ""}" data-slot="${it.slot}">
+                <div class="plan-stability-item-head">
+                  <strong>${escapeText(it.label || "")} · ${escapeText(it.title || "")}
+                    ${it.completed ? `<span class="plan-done-badge">Done</span>` : ""}
+                  </strong>
+                </div>
+                <p class="plan-detail">${escapeText(it.detail || "")}</p>
+                <p>${escapeText(it.why || "")}</p>
+                <label class="plan-session-note">
+                  <span>Notes</span>
+                  <textarea class="plan-stability-notes" rows="2" placeholder="How did balance / hold feel?">${escapeText(it.notes || "")}</textarea>
+                </label>
+                <div class="plan-day-actions">
+                  <button type="button" class="btn ${it.completed ? "btn-ghost" : "btn-primary"} btn-stability-complete">${it.completed ? "Mark incomplete" : "Complete"}</button>
+                </div>
+              </li>`
+            )
+            .join("")}
+        </ul>
+      </section>`
+    : "";
+  return `<section class="panel plan-week-panel is-current-week">
+    <h2 class="panel-title">This week · Day ${dayNums}</h2>
+    <p class="plan-focus"><strong>Focus:</strong> ${focus.title || "—"} — ${focus.idea || ""}</p>
+    <p class="panel-note">${week.phase_goal || ""} · ${week.rest_note || ""}</p>
+    ${week.tech_freeze ? `<p class="plan-load-alert" role="status">Tech freeze — last days before qualification: rounds + finals only, no new technique.</p>` : ""}
+    <p class="plan-weekly-vol">~${week.weekly_volume ?? "—"} shots this week · ${dayCount} sessions</p>
+    ${stabilityPanel}
+    <div class="plan-days">${days}</div>
+  </section>`;
+}
+
+async function loadPlan() {
+  const root = $("#plan-body");
+  if (!root) return;
+  const data = await api("/api/plan");
+  planState = data;
+  const weeks = (data.weeks || [])
+    .map((w) => {
+      const cls = [
+        "plan-week",
+        w.is_current ? "is-current" : "",
+        w.is_next ? "is-next" : "",
+        w.has_lesson ? "has-lesson" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `<div class="${cls}" title="${w.week_start} → ${w.week_end}">
+        <span class="plan-week-label">${w.label}</span>
+        <span class="plan-week-phase">${w.phase}</span>
+        <span class="plan-week-sessions">${w.sessions || 3}×</span>
+        ${w.has_lesson ? `<span class="plan-week-tag">Lesson</span>` : ""}
+        ${w.is_next ? `<span class="plan-week-tag">Next</span>` : ""}
+      </div>`;
+    })
+    .join("");
+  const drills = (data.user_drills || [])
+    .map((d) => `<li><span>${d.name}</span><span class="val">${d.target_count ?? "—"}</span></li>`)
+    .join("");
+
+  root.innerHTML = `
+    <section class="panel">
+      <h2 class="panel-title">Meet & lesson</h2>
+      <form id="plan-settings" class="plan-settings meta-grid">
+        <label>
+          <span>Meet date</span>
+          <input type="date" id="plan-target" value="${data.target_date || ""}" required />
+        </label>
+        <label>
+          <span>Lesson start</span>
+          <input type="date" id="plan-lesson-start" value="${data.lesson_start || ""}" required />
+        </label>
+        <label>
+          <span>Lesson end</span>
+          <input type="date" id="plan-lesson-end" value="${data.lesson_end || ""}" required />
+        </label>
+        <div class="plan-settings-actions">
+          <button type="submit" class="btn btn-primary">Save dates</button>
+        </div>
+      </form>
+      <div class="metric-row plan-metrics">
+        <article class="metric metric-accent">
+          <p class="metric-label">Phase</p>
+          <p class="metric-value">${(data.phase || "—").replace(/^./, (c) => c.toUpperCase())}</p>
+          <p class="metric-hint">${data.weeks_left ?? "—"} weeks left</p>
+        </article>
+        <article class="metric">
+          <p class="metric-label">This week</p>
+          <p class="metric-value plan-metric-focus">${data.sessions_per_week || 0}× sessions</p>
+          <p class="metric-hint">~${data.weekly_volume || "—"} shots · ${data.this_week?.focus?.title || "—"}</p>
+        </article>
+        <article class="metric">
+          <p class="metric-label">Volume key</p>
+          <p class="metric-value vol-key">L → M → H</p>
+          <p class="metric-hint">150 · 180–200 · 250–300 · High on weekends</p>
+        </article>
+      </div>
+      <p class="panel-note">${data.phase_goal || ""} Heavy day is last — plan it for the weekend. Next week rebuilds from what you log.</p>
+      ${data.load_alert ? `<p class="plan-load-alert" role="status">${escapeText(data.load_alert)}</p>` : ""}
+      <p class="panel-note muted">${escapeText(data.peaking_model || "")}</p>
+    </section>
+
+    <section class="panel">
+      <h2 class="panel-title">Path to February</h2>
+      <div class="plan-weeks">${weeks || `<p class="empty-inline">No weeks left.</p>`}</div>
+    </section>
+
+    ${
+      data.user_drills?.length
+        ? `<section class="panel">
+            <h2 class="panel-title">Your drills in the mix</h2>
+            <p class="panel-note">Your saved drills are mixed into high and mid sessions — heavy day is last (weekends).</p>
+            <ul class="watch-list">${drills}</ul>
+          </section>`
+        : ""
+    }
+
+    ${renderWeekPanel(data.this_week, "this_week")}
+
+    <div class="plan-actions">
+      <button type="button" class="btn btn-primary" id="btn-plan-save">Save this week’s plan drills</button>
+    </div>`;
+
+  $("#plan-settings")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/plan/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          target_date: $("#plan-target").value,
+          lesson_start: $("#plan-lesson-start").value,
+          lesson_end: $("#plan-lesson-end").value,
+        }),
+      });
+      showToast("Plan dates saved");
+      await loadPlan();
+    } catch (err) {
+      showToast(err.message || "Could not save dates", true);
+    }
+  });
+
+  $("#btn-plan-save")?.addEventListener("click", async () => {
+    try {
+      const result = await api("/api/plan/save-drills", { method: "POST", body: "{}" });
+      const n = result.templates?.length || 0;
+      showToast(n ? `Saved ${n} plan drills for this week` : "Nothing to save");
+      drillMeta = {};
+    } catch (err) {
+      showToast(err.message || "Could not save drills", true);
+    }
+  });
+
+  $$(".btn-plan-start", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const week = planState?.[btn.dataset.week];
+      const day = week?.days?.[Number(btn.dataset.day)];
+      const step = day?.session?.steps?.[Number(btn.dataset.step)];
+      if (step?.template_id) startPlanDrill(step.template_id, step.clean_run, step.clean_needed);
+    });
+  });
+  $$(".btn-plan-round", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pendingPlanTemplateId = "";
+      showView("log");
+      setMode("round");
+    });
+  });
+  $$(".btn-plan-final", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pendingPlanTemplateId = "";
+      showView("log");
+      setMode("final");
+    });
+  });
+
+  $$(".plan-session-notes", root).forEach((el) => {
+    el.addEventListener("change", async () => {
+      const card = el.closest(".plan-day");
+      if (!card) return;
+      try {
+        await api("/api/plan/session", {
+          method: "POST",
+          body: JSON.stringify({
+            week_start: card.dataset.weekStart,
+            day_slot: Number(card.dataset.daySlot),
+            notes: el.value,
+          }),
+        });
+        showToast("Session notes saved");
+      } catch (err) {
+        showToast(err.message || "Could not save notes", true);
+      }
+    });
+  });
+
+  async function mutatePlanSteps(btn, mutator) {
+    const weekKey = btn.dataset.week;
+    const dayIndex = Number(btn.dataset.day);
+    const stepIndex = Number(btn.dataset.step);
+    const week = planState?.[weekKey];
+    const day = week?.days?.[dayIndex];
+    const card = btn.closest(".plan-day");
+    if (!week || !day?.session?.steps || !card || day.completed) return;
+    const cur = day.session.steps[stepIndex];
+    if (cur && (cur.kind === "mobility" || cur.kind === "warm_up")) {
+      showToast("Mobility and cold round stay locked", true);
+      return;
+    }
+    const steps = [...day.session.steps];
+    mutator(steps, stepIndex);
+    // Keep locked prefix (mobility / cold) at the front
+    const locked = steps.filter((s) => s.kind === "mobility" || s.kind === "warm_up");
+    const rest = steps.filter((s) => s.kind !== "mobility" && s.kind !== "warm_up");
+    day.session = recountSessionShots({ ...day.session, steps: [...locked, ...rest] });
+    day.edited = true;
+    try {
+      await savePlanSessionDraft(card, day.session);
+      showToast("Session updated");
+      await loadPlan();
+    } catch (err) {
+      showToast(err.message || "Could not save session edit", true);
+    }
+  }
+
+  $$(".btn-step-up", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mutatePlanSteps(btn, (steps, i) => {
+        if (i <= 0) return;
+        [steps[i - 1], steps[i]] = [steps[i], steps[i - 1]];
+      });
+    });
+  });
+  $$(".btn-step-down", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mutatePlanSteps(btn, (steps, i) => {
+        if (i >= steps.length - 1) return;
+        [steps[i], steps[i + 1]] = [steps[i + 1], steps[i]];
+      });
+    });
+  });
+  $$(".btn-step-remove", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mutatePlanSteps(btn, (steps, i) => {
+        if (steps.length <= 1) return;
+        steps.splice(i, 1);
+      });
+    });
+  });
+
+  $$(".btn-plan-complete", root).forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const card = btn.closest(".plan-day");
+      if (!card) return;
+      const weekKey = card.dataset.weekKey;
+      const dayIndex = Number(card.dataset.dayIndex);
+      const day = planState?.[weekKey]?.days?.[dayIndex];
+      const markingDone = !card.classList.contains("is-complete");
+      try {
+        const res = await savePlanSessionDraft(
+          card,
+          markingDone ? day?.session : undefined,
+          { completed: markingDone }
+        );
+        if (markingDone) {
+          const msg = res?.soft_pivoted
+            ? "Day locked · soft focus pivoted from this week’s shots"
+            : res?.soft_reassessed
+              ? "Day locked · soft reassessed · remaining week rebuilt"
+              : "Day locked · remaining week rebuilt from today’s work";
+          showToast(msg);
+        } else {
+          showToast("Marked incomplete · day can rebuild");
+        }
+        await loadPlan();
+      } catch (err) {
+        showToast(err.message || "Could not update session", true);
+      }
+    });
+  });
+
+  $$(".plan-stability-notes", root).forEach((el) => {
+    el.addEventListener("change", async () => {
+      const item = el.closest(".plan-stability-item");
+      const panel = el.closest(".plan-stability");
+      if (!item || !panel) return;
+      try {
+        await api("/api/plan/stability", {
+          method: "POST",
+          body: JSON.stringify({
+            week_start: panel.dataset.weekStart,
+            slot: Number(item.dataset.slot),
+            notes: el.value,
+          }),
+        });
+        showToast("Stability notes saved");
+      } catch (err) {
+        showToast(err.message || "Could not save notes", true);
+      }
+    });
+  });
+
+  $$(".btn-stability-complete", root).forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const item = btn.closest(".plan-stability-item");
+      const panel = btn.closest(".plan-stability");
+      if (!item || !panel) return;
+      const notesEl = $(".plan-stability-notes", item);
+      const markingDone = !item.classList.contains("is-complete");
+      try {
+        await api("/api/plan/stability", {
+          method: "POST",
+          body: JSON.stringify({
+            week_start: panel.dataset.weekStart,
+            slot: Number(item.dataset.slot),
+            notes: notesEl?.value ?? "",
+            completed: markingDone,
+          }),
+        });
+        showToast(markingDone ? "Stability session logged" : "Stability unmarked");
+        await loadPlan();
+      } catch (err) {
+        showToast(err.message || "Could not update stability", true);
+      }
+    });
+  });
+
+  $$(".btn-plan-add-drill", root).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pendingPlanTemplateId = "";
+      showView("log");
+      setMode("drill");
+      showToast("Log an extra drill — it stays in your history");
+    });
+  });
+}
+
+async function startPlanDrill(templateId, isCleanRun, cleanNeededVal) {
+  try {
+    await api("/api/plan/save-drills", { method: "POST", body: "{}" });
+  } catch (err) {
+    showToast(err.message || "Could not save plan drills", true);
+    return;
+  }
+  pendingPlanTemplateId = templateId;
+  activeTemplateId = templateId;
+  drillMeta = {};
+  showView("log");
+  await ensureLogReady();
+  await setMode("drill");
+  loadBlocksFromTemplate(templateId);
+  pendingPlanTemplateId = "";
+  if (isCleanRun) {
+    const cleanCheck = $("#f-clean-run");
+    if (cleanCheck) cleanCheck.checked = true;
+    const cleanInput = $("#f-clean-needed");
+    if (cleanInput) cleanInput.value = String(cleanNeededVal || 1);
+  }
+  const startBtn = $("#btn-start-drill");
+  if (startBtn) startBtn.click();
 }
 
 $$(".nav-btn").forEach((btn) => {
@@ -71,6 +593,186 @@ $$("[data-goto]").forEach((b) => {
 });
 
 /* ---------- Overview ---------- */
+function renderVolume(volume) {
+  const life = volume?.lifetime || { shots: 0, hits: 0, rate: null };
+  const today = volume?.today || { shots: 0, hits: 0, rate: null };
+  const shotsEl = $("#m-shots");
+  if (!shotsEl) return;
+  shotsEl.textContent = String(life.shots ?? 0);
+  $("#m-shots-hint").textContent = life.shots
+    ? `${life.hits} hits · ${pct(life.rate)}`
+    : "Rounds, finals, and drills";
+  $("#m-today").textContent = String(today.shots ?? 0);
+  $("#m-today-hint").textContent = today.shots
+    ? `${today.hits} hits · ${pct(today.rate)}`
+    : "Nothing logged today";
+
+  const days = volume?.by_day || [];
+  const maxN = Math.max(...days.map((d) => d.shots), 1);
+  const daysEl = $("#volume-days");
+  if (daysEl) {
+    daysEl.innerHTML = days.length
+      ? days
+          .map((d) => {
+            const width = (d.shots / maxN) * 100;
+            const label = (d.date || "").slice(5);
+            return `<div class="vol-row">
+              <div class="vol-label">${label}</div>
+              <div class="vol-bar-wrap"><div class="vol-bar" style="width:${width}%"></div></div>
+              <div class="vol-stats"><strong>${d.shots}</strong><span>${d.round_shots ?? 0} rnd · ${d.drill_shots ?? 0} drill</span></div>
+            </div>`;
+          })
+          .join("")
+      : "";
+  }
+
+  const weak = volume?.weakest_station;
+  const note = $("#focus-note");
+  if (note) {
+    note.textContent = weak
+      ? `Most misses: station ${weak.station} · ${weak.hits}/${weak.n} (${pct(weak.hit_rate)}).`
+      : "";
+  }
+}
+
+function targetName(t) {
+  const house = t.house === "high" ? "High" : "Low";
+  if (t.kind === "single") return `Station ${t.station} ${house.toLowerCase()} single`;
+  const bird = t.bird === 1 ? "first bird" : "second bird";
+  const order = t.order === "reverse" ? "reverse " : "";
+  return `Station ${t.station} ${order}${house.toLowerCase()}, ${bird}`;
+}
+
+function renderWatch(targets) {
+  const list = $("#watch-list");
+  if (!list) return;
+  const rows = targets || [];
+  list.innerHTML = rows.length
+    ? rows
+        .map(
+          (t) =>
+            `<li><span>${targetName(t)}</span><span class="val">${t.hits}/${t.n}</span></li>`
+        )
+        .join("")
+    : "";
+}
+
+function sessionLabel(r) {
+  if (!r) return "";
+  if (r.event_type === "drill" && r.drill_name) return r.drill_name;
+  if (r.format === "issf_final_36") return `${r.event_type} final`;
+  return r.event_type || "Session";
+}
+
+function renderLastSession(sessions, dayNotes) {
+  const box = $("#last-session");
+  const line = $("#last-session-line");
+  const note = $("#last-session-note");
+  if (!box || !line) return;
+  const last = (sessions || [])[0];
+  if (!last) {
+    box.hidden = true;
+    return;
+  }
+  const when = (last.timestamp || "").toString().slice(0, 16).replace("T", " ");
+  const day = when.slice(0, 10);
+  line.textContent = `${sessionLabel(last)} · ${last.hits}/${last.shots}`;
+  const dayNote = (dayNotes || {})[day];
+  if (note) note.textContent = dayNote ? `${when} · ${dayNote}` : when;
+  box.hidden = false;
+}
+
+function escapeText(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function localDate() {
+  const d = new Date();
+  const z = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+
+function renderSessionLog(sessions, dayNotes) {
+  const root = $("#session-log");
+  if (!root) return;
+  const notes = dayNotes || {};
+  const groups = new Map();
+  for (const r of sessions || []) {
+    const day = (r.timestamp || "").toString().slice(0, 10) || "unknown";
+    if (!groups.has(day)) groups.set(day, []);
+    groups.get(day).push(r);
+  }
+  if (!groups.size) {
+    root.innerHTML = `<p class="empty-inline">No sessions logged yet.</p>`;
+    return;
+  }
+  root.innerHTML = [...groups.entries()]
+    .map(([day, rows]) => {
+      const items = rows
+        .map((r) => {
+          const detail = r.notes ? ` · ${escapeText(r.notes)}` : "";
+          return `<li><span>${escapeText(sessionLabel(r))}${detail}</span><strong>${r.hits}/${r.shots}</strong></li>`;
+        })
+        .join("");
+      return `<article class="day-log">
+        <h3>${day}</h3>
+        <textarea class="day-note" data-date="${day}" rows="2" placeholder="Note for this whole day">${escapeText(notes[day] || "")}</textarea>
+        <ul>${items}</ul>
+      </article>`;
+    })
+    .join("");
+  $$(".day-note", root).forEach((el) => {
+    el.addEventListener("change", async () => {
+      try {
+        await api("/api/day-notes", {
+          method: "POST",
+          body: JSON.stringify({ note_date: el.dataset.date, notes: el.value }),
+        });
+        if (el.dataset.date === localDate() && $("#f-notes")) {
+          $("#f-notes").value = el.value;
+        }
+        showToast("Day note saved");
+      } catch (err) {
+        showToast(err.message || "Could not save note", true);
+      }
+    });
+  });
+}
+
+function renderFullRoundTrend(rounds) {
+  const el = $("#full-round-trend");
+  const note = $("#full-round-note");
+  if (!el) return;
+  const list = rounds || [];
+  if (!list.length) {
+    el.innerHTML = `<p class="empty-inline">Log a 25-target round or a final to see this trend.</p>`;
+    return;
+  }
+  const maxShots = Math.max(...list.map((r) => r.shots || 1), 1);
+  el.innerHTML = list
+    .map((r) => {
+      const width = ((r.hits || 0) / maxShots) * 100;
+      const label = (r.timestamp || "").slice(5, 10);
+      return `<div class="vol-row">
+        <div class="vol-label">${label}</div>
+        <div class="vol-bar-wrap"><div class="vol-bar" style="width:${width}%"></div></div>
+        <div class="vol-stats"><strong>${r.hits}/${r.shots}</strong><span>${pct(r.rate)}</span></div>
+      </div>`;
+    })
+    .join("");
+  if (note && list.length >= 2) {
+    const last = list[list.length - 1];
+    const earlier = list.slice(0, -1);
+    const avg =
+      earlier.reduce((sum, r) => sum + (r.rate || 0), 0) / earlier.length;
+    const dir = (last.rate || 0) >= avg ? "at or above" : "below";
+    note.textContent = `Last full round ${last.hits}/${last.shots}. That is ${dir} the earlier full-round average (${pct(avg)}).`;
+  }
+}
+
 function renderCompTimeline(el, points, opts = {}) {
   if (!el) return;
   const list = points || [];
@@ -111,28 +813,45 @@ async function loadOverview() {
     if (timeline.length) {
       empty.hidden = true;
       content.hidden = false;
-      $("#m-overall").textContent = "—";
-      $("#m-overall-hint").textContent = "No training sessions logged yet";
-      $("#m-recent").textContent = "—";
-      $("#m-prs").textContent = "—";
-      $("#m-prs-hint").textContent = "";
+      renderVolume(data.volume);
+      renderWatch([]);
+      setText("#m-combined", "—");
+      setText("#m-combined-hint", "Rounds and drills");
+      setText("#m-overall", "—");
+      setText("#m-overall-hint", "No full rounds logged yet");
+      setText("#m-recent", "—");
+      renderFullRoundTrend([]);
       $("#event-list").innerHTML = "";
       $("#drill-note").textContent = "";
       $("#diag-list").innerHTML = "";
-      $("#rounds-table tbody").innerHTML = "";
+      renderLastSession([]);
+      renderSessionLog([], {});
       renderCompTimeline($("#comp-timeline"), timeline);
     }
     return;
   }
   empty.hidden = true;
   content.hidden = false;
+  renderLastSession(data.recent_rounds || [], data.day_notes || {});
+  renderVolume(data.volume);
+  renderWatch(data.watch_targets || []);
 
-  $("#m-overall").textContent = pct(data.overall);
-  $("#m-overall-hint").textContent = `${data.overall_hits}/${data.overall_shots} · ${data.competition_sessions} sessions`;
-  $("#m-recent").textContent = pct(data.recent_form);
-  $("#m-prs").textContent = data.readiness?.prs != null ? Math.round(data.readiness.prs) : "—";
-  const zone = data.readiness?.acwr_zone;
-  $("#m-prs-hint").textContent = zone ? `ACWR ${zone.replace("_", " ")}` : "Add training loads for ACWR";
+  setText("#m-combined", pct(data.combined));
+  setText(
+    "#m-combined-hint",
+    data.combined_shots
+      ? `${data.combined_hits}/${data.combined_shots} · rounds + drills`
+      : "Rounds and drills"
+  );
+  setText("#m-overall", pct(data.full_round_rate));
+  setText(
+    "#m-overall-hint",
+    data.full_round_shots
+      ? `${data.full_round_hits}/${data.full_round_shots} · ${data.competition_sessions} full rounds`
+      : "No full rounds yet"
+  );
+  setText("#m-recent", pct(data.recent_form));
+  renderFullRoundTrend(data.full_rounds || []);
 
   const eventList = $("#event-list");
   eventList.innerHTML = "";
@@ -146,38 +865,25 @@ async function loadOverview() {
   }
   const note = $("#drill-note");
   if (data.drill_sessions) {
-    note.textContent = `Drills: ${data.drill_hits}/${data.drill_shots} (${pct(data.drill_rate)}) — excluded from competition form.`;
+    note.textContent = `Drills on their own: ${data.drill_hits}/${data.drill_shots} (${pct(data.drill_rate)}). They are included in Overall and left out of Full rounds.`;
   } else {
     note.textContent = "";
   }
 
   const d = data.diagnostics || {};
-  $("#diag-list").innerHTML = [
-    ["Δ pressure (practice − qual)", fmt(d.delta_p, 3)],
-    ["Δ fatigue (early − late)", fmt(d.delta_fatigue, 3)],
-    ["Δ wind (calm − windy)", fmt(d.delta_wind, 3)],
-  ]
-    .map(([label, val]) => `<li><span>${label}</span><span class="val">${val}</span></li>`)
-    .join("");
+  const diagRows = [
+    ["Δ pressure (practice − qual)", d.delta_p],
+    ["Δ fatigue (early − late)", d.delta_fatigue],
+    ["Δ wind (calm − windy)", d.delta_wind],
+  ].filter(([, val]) => val != null);
+  $("#diag-list").innerHTML = diagRows.length
+    ? diagRows
+        .map(([label, val]) => `<li><span>${label}</span><span class="val">${fmt(val, 3)}</span></li>`)
+        .join("")
+    : `<li><span>Not enough contrast yet</span><span class="val">—</span></li>`;
 
   renderCompTimeline($("#comp-timeline"), timeline);
-
-  const tbody = $("#rounds-table tbody");
-  tbody.innerHTML = "";
-  for (const r of data.recent_rounds || []) {
-    const tr = document.createElement("tr");
-    const when = (r.timestamp || "").toString().slice(0, 16).replace("T", " ");
-    let typeLabel = r.event_type;
-    if (r.event_type === "drill" && r.drill_name) typeLabel = `drill · ${r.drill_name}`;
-    else if (r.format === "issf_final_36") typeLabel = `${r.event_type} · final`;
-    tr.innerHTML = `
-      <td>${when || "—"}</td>
-      <td>${typeLabel}</td>
-      <td><strong>${r.hits}/${r.shots}</strong></td>
-      <td>${r.wind_speed_mph ?? "—"}</td>
-      <td>${r.location || "—"}</td>`;
-    tbody.appendChild(tr);
-  }
+  renderSessionLog(data.recent_rounds || [], data.day_notes || {});
 }
 
 /* ---------- Competition Results ---------- */
@@ -589,6 +1295,7 @@ async function ensureLogReady() {
     }
     fillTemplateSelect();
   }
+  await loadTodayNote();
   await setMode(mode);
 }
 
@@ -813,10 +1520,9 @@ function renderScorer() {
   if (cleanRunMode) {
     $("#scorer-hits").textContent = `${cleanStreak}/${cleanNeeded} clean`;
     $("#scorer-attempt").hidden = false;
-    $("#scorer-attempt").textContent =
-      cleanStreak >= cleanNeeded
+    $("#scorer-attempt").textContent = cleanStreak >= cleanNeeded
         ? `Done · ${cleanNeeded} in a row`
-        : `Attempt ${drillAttempt} · need ${cleanNeeded} in a row`;
+        : `Attempt ${drillAttempt} · need ${cleanNeeded} in a row · stop whenever it feels right`;
   } else {
     $("#scorer-hits").textContent = `${hits} hit${hits === 1 ? "" : "s"}`;
     $("#scorer-attempt").hidden = true;
@@ -847,7 +1553,8 @@ function renderScorer() {
   $("#btn-score-hit").disabled = finished;
   $("#btn-score-miss").disabled = finished;
   const saveBtn = $("#btn-save-drill");
-  if (saveBtn) saveBtn.disabled = !finished;
+  // Clean runs: save anytime you feel done (no attempt cap)
+  if (saveBtn) saveBtn.disabled = cleanRunMode ? false : !finished;
 
   const root = $("#scorer-by-station");
   root.innerHTML = "";
@@ -1082,6 +1789,31 @@ $("#btn-reset-shots")?.addEventListener("click", () => {
   setMode(mode);
 });
 
+function sessionNotes() {
+  if (mode === "drill" && cleanRunMode) {
+    if (cleanStreak >= cleanNeeded) {
+      return `${cleanNeeded} clean in a row (${drillAttempt} attempts)`;
+    }
+    return `Clean ${cleanStreak}/${cleanNeeded} · stopped after ${drillAttempt} attempts`;
+  }
+  return null;
+}
+
+async function loadTodayNote() {
+  const input = $("#f-notes");
+  if (!input || input.dataset.touched === "1") return;
+  try {
+    const data = await api("/api/dashboard");
+    input.value = (data.day_notes || {})[localDate()] || "";
+  } catch {
+    /* leave the field as the shooter left it */
+  }
+}
+
+$("#f-notes")?.addEventListener("input", () => {
+  $("#f-notes").dataset.touched = "1";
+});
+
 $("#round-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (mode === "drill") {
@@ -1089,20 +1821,13 @@ $("#round-form")?.addEventListener("submit", async (e) => {
       showToast("Tap Start scoring first", true);
       return;
     }
-    const cleanDone = cleanRunMode && cleanStreak >= cleanNeeded;
+    const cleanDone = cleanRunMode; // feel it out — save anytime once scoring
     const normalDone = !cleanRunMode && shotState.size === activeSlots.length;
     if (!cleanDone && !normalDone) {
-      if (cleanRunMode) {
-        showToast(
-          `Need ${cleanNeeded} clean in a row (have ${cleanStreak})`,
-          true
-        );
-      } else {
-        showToast(
-          `Score all ${activeSlots.length} targets first (${shotState.size} done)`,
-          true
-        );
-      }
+      showToast(
+        `Score all ${activeSlots.length} targets first (${shotState.size} done)`,
+        true
+      );
       return;
     }
   }
@@ -1137,6 +1862,36 @@ $("#round-form")?.addEventListener("submit", async (e) => {
       is_double: s.is_double,
       pair_position: s.pair_position,
     }));
+    drill_name = $("#f-drill-name").value || "Drill";
+  } else if (mode === "drill" && cleanRunMode) {
+    // Stopped early — log current attempt state (or all-miss marker if empty)
+    if (shotState.size) {
+      const slotByOrder = new Map(activeSlots.map((s) => [s.sequence_order, s]));
+      shots = [...shotState.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([sequence_order, is_hit]) => {
+          const slot = slotByOrder.get(sequence_order);
+          return {
+            sequence_order,
+            is_hit,
+            miss_direction: is_hit ? null : "unknown",
+            station: slot?.station,
+            target_house: slot?.target_house,
+            is_double: slot?.is_double,
+            pair_position: slot?.pair_position,
+          };
+        });
+    } else {
+      shots = activeSlots.map((s) => ({
+        sequence_order: s.sequence_order,
+        is_hit: false,
+        miss_direction: "unknown",
+        station: s.station,
+        target_house: s.target_house,
+        is_double: s.is_double,
+        pair_position: s.pair_position,
+      }));
+    }
     drill_name = $("#f-drill-name").value || "Drill";
   } else {
     const slotByOrder = new Map(activeSlots.map((s) => [s.sequence_order, s]));
@@ -1177,10 +1932,7 @@ $("#round-form")?.addEventListener("submit", async (e) => {
     location: $("#f-location").value || null,
     round_number: mode === "round" && rnRaw ? Number(rnRaw) : null,
     wind_speed_mph: windRaw === "" ? null : Number(windRaw),
-    notes:
-      mode === "drill" && cleanRunMode
-        ? `${cleanNeeded} clean in a row (${drillAttempt} attempts)`
-        : null,
+    notes: sessionNotes(),
     shots,
   };
 
@@ -1190,6 +1942,15 @@ $("#round-form")?.addEventListener("submit", async (e) => {
       body: JSON.stringify(body),
     });
     showToast(`Saved ${result.hits}/${result.shots}`);
+    const dayNote = ($("#f-notes")?.value || "").trim();
+    try {
+      await api("/api/day-notes", {
+        method: "POST",
+        body: JSON.stringify({ note_date: localDate(), notes: dayNote }),
+      });
+    } catch (err) {
+      showToast(err.message || "Round saved, day note did not", true);
+    }
     await setMode(mode);
   } catch (err) {
     showToast(err.message || "Save failed", true);
@@ -1244,6 +2005,44 @@ async function loadStations() {
     )
     .join("");
 
+  const focus = data.focus || [];
+  const focusLine = focus.length
+    ? focus.map((t) => `${targetName(t)} ${t.hits}/${t.n}`).join(" · ")
+    : "";
+  const byStation = new Map();
+  for (const t of data.targets || []) {
+    if (!byStation.has(t.station)) byStation.set(t.station, []);
+    byStation.get(t.station).push(t);
+  }
+  const targetCards = [...byStation.entries()]
+    .map(([station, rows]) => {
+      const line = (t) => {
+        const soft = t.misses > 0 ? "is-soft" : "";
+        const name =
+          t.kind === "single"
+            ? `${t.house === "high" ? "High" : "Low"} single`
+            : `${t.house === "high" ? "High" : "Low"}, ${t.bird === 1 ? "first bird" : "second bird"}`;
+        return `<li class="${soft}"><span>${name}</span><strong>${t.hits}/${t.n}</strong></li>`;
+      };
+      const singles = rows.filter((t) => t.kind === "single").map(line).join("");
+      const regular = rows.filter((t) => t.kind === "double" && t.order !== "reverse").map(line).join("");
+      const reverse = rows.filter((t) => t.order === "reverse").map(line).join("");
+      return `<article class="target-card">
+        <h3>Station ${station}</h3>
+        ${singles ? `<ul>${singles}</ul>` : ""}
+        ${regular ? `<p class="pair-kicker">Regular pair</p><ul>${regular}</ul>` : ""}
+        ${reverse ? `<p class="pair-kicker is-reverse">Reverse pair</p><ul>${reverse}</ul>` : ""}
+      </article>`;
+    })
+    .join("");
+  const missRows = (data.recent_misses || [])
+    .map((m) => {
+      const when = (m.timestamp || "").toString().slice(0, 16).replace("T", " ");
+      const where = m.drill_name || m.event_type || "";
+      return `<li><span>${when}${where ? ` · ${where}` : ""}</span><strong>${targetName(m)}</strong></li>`;
+    })
+    .join("");
+
   root.innerHTML = `
     <div class="metric-row">
       <article class="metric metric-accent">
@@ -1270,6 +2069,17 @@ async function loadStations() {
     </div>
 
     <section class="panel">
+      <h2 class="panel-title">Which target</h2>
+      <p class="panel-note">${focusLine || "No target with at least 4 shots has a miss yet."}</p>
+      <div class="target-board">${targetCards}</div>
+    </section>
+
+    <section class="panel">
+      <h2 class="panel-title">Misses</h2>
+      <ul class="miss-list">${missRows || `<li><span>No misses logged</span></li>`}</ul>
+    </section>
+
+    <section class="panel">
       <h2 class="panel-title">Volume by station</h2>
       <p class="vol-legend"><span>Shots</span><span>% of total</span><span>Hit rate</span></p>
       <div class="vol-list">${volumeRows}</div>
@@ -1283,40 +2093,60 @@ async function loadStations() {
 }
 
 /* ---------- Doubles ---------- */
+function pairBlock(title, note, block) {
+  const group = block || { total: 0, counts: {}, by_station: [] };
+  const c = group.counts || {};
+  const rows = (group.by_station || [])
+    .map((s) => {
+      const score = s.pairs ? `${s.both_hit}/${s.pairs}` : "—";
+      return `<div class="vol-row">
+        <div class="vol-label">Station ${s.station}</div>
+        <div class="vol-bar-wrap"><div class="vol-bar" style="width:${(s.both_rate || 0) * 100}%"></div></div>
+        <div class="vol-stats"><strong>${score}</strong><span>${s.lost_second || 0} lost 2nd</span></div>
+      </div>`;
+    })
+    .join("");
+  const empty = group.total
+    ? ""
+    : `<p class="empty-inline">None logged yet.</p>`;
+  return `<section class="panel">
+    <h2 class="panel-title">${title}</h2>
+    <p class="panel-note">${note}</p>
+    ${
+      group.total
+        ? `<div class="pair-grid">
+            <article class="metric pair-card"><p class="metric-label">Both hit</p><strong>${c.hh || 0}</strong><p class="metric-hint">${group.total} pairs</p></article>
+            <article class="metric pair-card is-watch"><p class="metric-label">Lost the second</p><strong>${c.hm || 0}</strong><p class="metric-hint">Hit the first, missed the second</p></article>
+            <article class="metric pair-card"><p class="metric-label">Saved the second</p><strong>${c.mh || 0}</strong><p class="metric-hint">Missed the first, hit the second</p></article>
+            <article class="metric pair-card"><p class="metric-label">Both missed</p><strong>${c.mm || 0}</strong><p class="metric-hint">Neither bird broken</p></article>
+          </div>
+          <div class="volume-days">${rows}</div>`
+        : empty
+    }
+  </section>`;
+}
+
 async function loadDoubles() {
   const data = await api("/api/doubles");
   const root = $("#doubles-body");
   if (data.empty) {
-    root.innerHTML = `<div class="empty-state"><h2>No doubles yet</h2><p>Doubles appear after you log sessions with pairs.</p></div>`;
+    root.innerHTML = `<div class="empty-state"><h2>No pairs yet</h2><p>Log a round or a drill that includes doubles.</p></div>`;
     return;
   }
-  const spill =
-    data.d_f > 0.05
-      ? "Miss on T1 raises T2 miss likelihood"
-      : Math.abs(data.d_f) < 0.05
-        ? "Near-independent execution"
-        : "Hit on T1 associated with tougher T2";
+  const regular = data.regular || {};
+  const reverse = data.reverse || {};
   root.innerHTML = `
-    <section class="panel">
-      <h2 class="panel-title">Transition matrix · ${data.total_doubles} doubles</h2>
-      <div class="matrix">
-        <div class="cell head"></div>
-        <div class="cell head">T2 Hit</div>
-        <div class="cell head">T2 Miss</div>
-        <div class="cell head">T1 Hit</div>
-        <div class="cell">${fmt(data.p_h_given_h, 3)}</div>
-        <div class="cell">${fmt(data.p_m_given_h, 3)}</div>
-        <div class="cell head">T1 Miss</div>
-        <div class="cell">${fmt(data.p_h_given_m, 3)}</div>
-        <div class="cell">${fmt(data.p_m_given_m, 3)}</div>
-      </div>
-      <div class="stat-chips">
-        <div class="chip">E<sub>t</sub><strong>${fmt(data.e_t, 3)}</strong></div>
-        <div class="chip">D<sub>f</sub><strong>${fmt(data.d_f, 3)}</strong></div>
-        <div class="chip">OR<strong>${data.or_double == null ? "—" : fmt(data.or_double, 2)}</strong></div>
-      </div>
-      <p style="margin:1rem 0 0;color:var(--ink-soft)">${spill}</p>
-    </section>`;
+    <p class="takeaway">${regular.total || 0} regular pairs · ${reverse.total || 0} reverse pairs. Reverse stays on its own so the smaller sample does not change the regular score.</p>
+    ${pairBlock(
+      "Regular pairs",
+      "The order in a 25-target round. Station 3 is high then low. Station 5 is low then high.",
+      regular
+    )}
+    ${pairBlock(
+      "Reverse pairs",
+      "The other order: low then high on station 3, high then low on station 5. You shoot these less.",
+      reverse
+    )}`;
 }
 
 /* ---------- Readiness ---------- */

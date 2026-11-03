@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from skeet_tracker.api_data import (
     build_drill_payload,
@@ -20,6 +21,7 @@ from skeet_tracker.api_data import (
     doubles_payload,
     drills_payload,
     readiness_payload,
+    save_day_note,
     sequence_payload,
     stations_payload,
 )
@@ -29,6 +31,13 @@ from skeet_tracker.db import DEFAULT_DB_PATH, get_connection, init_db
 from skeet_tracker.drills import delete_template, get_template, save_template
 from skeet_tracker.ingest import IngestError, insert_round, insert_training_load
 from skeet_tracker.models import RoundInput, ShotInput, TrainingLoad
+from skeet_tracker.plan import (
+    build_training_plan,
+    save_plan_drills,
+    save_plan_session,
+    save_plan_stability,
+    set_plan_settings,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -97,10 +106,37 @@ class MeetBody(BaseModel):
     notes: Optional[str] = None
 
 
+class DayNoteBody(BaseModel):
+    note_date: str
+    notes: str = ""
+
+
 class LoadBody(BaseModel):
     load_date: str
     workload: float = Field(ge=0)
     notes: Optional[str] = None
+
+
+class PlanSettingsBody(BaseModel):
+    target_date: str
+    lesson_start: Optional[str] = None
+    lesson_end: Optional[str] = None
+    coach_notes: Optional[str] = None
+
+
+class PlanSessionBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
+    notes: Optional[str] = None
+    completed: Optional[bool] = None
+    session: Optional[dict[str, Any]] = None
+
+
+class PlanStabilityBody(BaseModel):
+    week_start: str
+    slot: int = Field(ge=1, le=4)
+    notes: Optional[str] = None
+    completed: Optional[bool] = None
 
 
 class BallisticsBody(BaseModel):
@@ -122,6 +158,16 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Skeet Tracker", version="0.2.0")
     app.state.db_path = path
+
+    class _NoStoreStatic(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            response = await call_next(request)
+            url_path = request.url.path
+            if url_path == "/" or url_path.startswith("/static"):
+                response.headers["Cache-Control"] = "no-store"
+            return response
+
+    app.add_middleware(_NoStoreStatic)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -205,6 +251,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         with get_connection(app.state.db_path) as conn:
             return dashboard_payload(conn)
 
+    @app.post("/api/day-notes")
+    def api_save_day_note(payload: DayNoteBody) -> dict[str, str]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return save_day_note(conn, payload.note_date, payload.notes)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/api/competitions")
     def api_competitions() -> dict[str, Any]:
         with get_connection(app.state.db_path) as conn:
@@ -241,6 +295,123 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def api_readiness() -> dict[str, Any]:
         with get_connection(app.state.db_path) as conn:
             return readiness_payload(conn)
+
+    @app.get("/api/plan")
+    def api_plan() -> dict[str, Any]:
+        with get_connection(app.state.db_path) as conn:
+            return build_training_plan(conn)
+
+    @app.post("/api/plan/settings")
+    def api_plan_settings(payload: PlanSettingsBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                set_plan_settings(
+                    conn,
+                    target_date=payload.target_date,
+                    lesson_start=payload.lesson_start,
+                    lesson_end=payload.lesson_end,
+                    coach_notes=payload.coach_notes,
+                )
+                return build_training_plan(conn)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/save-drills")
+    def api_plan_save_drills() -> dict[str, Any]:
+        with get_connection(app.state.db_path) as conn:
+            return save_plan_drills(conn)
+
+    @app.post("/api/plan/session")
+    def api_plan_session(payload: PlanSessionBody) -> dict[str, Any]:
+        try:
+            import json
+
+            from skeet_tracker.plan import fetch_plan_sessions
+
+            with get_connection(app.state.db_path) as conn:
+                session_json = None
+                clear_session = False
+                if payload.completed is True:
+                    # Prefer client-edited session, then saved draft, then live plan
+                    if payload.session is not None:
+                        session_json = json.dumps(payload.session)
+                    else:
+                        draft = fetch_plan_sessions(conn, payload.week_start).get(
+                            int(payload.day_slot), {}
+                        ).get("session_json")
+                        if draft:
+                            session_json = draft
+                        else:
+                            plan_now = build_training_plan(conn)
+                            for d in plan_now.get("this_week", {}).get("days") or []:
+                                if int(d.get("slot") or 0) == int(payload.day_slot):
+                                    session_json = json.dumps(d.get("session") or {})
+                                    break
+                elif payload.completed is False:
+                    clear_session = True
+                elif payload.session is not None:
+                    # Draft edit before Complete — sticks across refresh
+                    session_json = json.dumps(payload.session)
+                status = save_plan_session(
+                    conn,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                    notes=payload.notes,
+                    completed=payload.completed,
+                    session_json=session_json,
+                    clear_session=clear_session,
+                )
+                # Completing a coach day promotes session notes → lasting coach notes
+                if payload.completed is True and (payload.notes or "").strip():
+                    plan_peek = build_training_plan(conn)
+                    for d in plan_peek.get("this_week", {}).get("days") or []:
+                        if int(d.get("slot") or 0) != int(payload.day_slot):
+                            continue
+                        if d.get("day_type") == "coach" or d.get("is_lesson"):
+                            settings = plan_peek
+                            set_plan_settings(
+                                conn,
+                                target_date=settings["target_date"],
+                                lesson_start=settings["lesson_start"],
+                                lesson_end=settings["lesson_end"],
+                                coach_notes=payload.notes,
+                            )
+                        break
+                plan = build_training_plan(conn)
+                return {
+                    "ok": True,
+                    "session": status,
+                    "this_week": plan["this_week"],
+                    "rebuilt": bool(payload.completed is True),
+                    "soft_reassessed": bool(
+                        plan.get("this_week", {}).get("soft_reassessed")
+                    ),
+                    "soft_pivoted": bool(
+                        plan.get("this_week", {}).get("soft_pivoted")
+                    ),
+                }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/stability")
+    def api_plan_stability(payload: PlanStabilityBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                status = save_plan_stability(
+                    conn,
+                    week_start=payload.week_start,
+                    slot=payload.slot,
+                    notes=payload.notes,
+                    completed=payload.completed,
+                )
+                plan = build_training_plan(conn)
+                return {
+                    "ok": True,
+                    "stability": status,
+                    "this_week": plan["this_week"],
+                }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/rounds")
     def api_add_round(payload: RoundBody) -> dict[str, Any]:

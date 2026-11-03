@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=31" />
 </head>
 <body>
   <div class="atmosphere" aria-hidden="true"></div>
@@ -22,6 +22,7 @@
     </div>
     <nav class="nav" role="tablist" aria-label="Main">
       <button type="button" class="nav-btn is-active" data-view="overview">Overview</button>
+      <button type="button" class="nav-btn" data-view="plan">Plan</button>
       <button type="button" class="nav-btn" data-view="log">Log</button>
       <button type="button" class="nav-btn" data-view="results">Results</button>
       <button type="button" class="nav-btn" data-view="stations">Stations</button>
@@ -37,7 +38,7 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Your form</h1>
-          <p class="lede">Competition sessions stay separate from drill volume.</p>
+          <p class="lede">Same-day total mixes rounds and drills. Full rounds stay on their own so that trend is easy to see.</p>
         </div>
         <button type="button" class="btn btn-primary" id="btn-goto-log">Log session</button>
       </div>
@@ -49,23 +50,60 @@
       </div>
 
       <div id="overview-content" hidden>
+        <section class="panel last-session" id="last-session" hidden>
+          <h2 class="panel-title">Last session</h2>
+          <p class="last-session-line" id="last-session-line"></p>
+          <p class="panel-note" id="last-session-note"></p>
+        </section>
+
+        <section class="panel volume-panel">
+          <h2 class="panel-title">Shots taken</h2>
+          <div class="metric-row volume-metrics">
+            <article class="metric metric-accent">
+              <p class="metric-label">All time</p>
+              <p class="metric-value" id="m-shots">—</p>
+              <p class="metric-hint" id="m-shots-hint"></p>
+            </article>
+            <article class="metric">
+              <p class="metric-label">Today</p>
+              <p class="metric-value" id="m-today">—</p>
+              <p class="metric-hint" id="m-today-hint"></p>
+            </article>
+          </div>
+          <div id="volume-days" class="volume-days"></div>
+          <p class="panel-note" id="focus-note"></p>
+          <ul class="watch-list" id="watch-list"></ul>
+        </section>
+
         <div class="metric-row">
-          <article class="metric">
-            <p class="metric-label">Competition</p>
-            <p class="metric-value" id="m-overall">—</p>
-            <p class="metric-hint" id="m-overall-hint"></p>
-          </article>
-          <article class="metric">
-            <p class="metric-label">Recent form</p>
-            <p class="metric-value" id="m-recent">—</p>
-            <p class="metric-hint">Last 5 competition sessions</p>
-          </article>
           <article class="metric metric-accent">
-            <p class="metric-label">Peak readiness</p>
-            <p class="metric-value" id="m-prs">—</p>
-            <p class="metric-hint" id="m-prs-hint"></p>
+            <p class="metric-label">Overall</p>
+            <p class="metric-value" id="m-combined">—</p>
+            <p class="metric-hint" id="m-combined-hint">Rounds and drills</p>
+          </article>
+          <article class="metric">
+            <p class="metric-label">Full rounds</p>
+            <p class="metric-value" id="m-overall">—</p>
+            <p class="metric-hint" id="m-overall-hint">Practice, qualification, final</p>
+          </article>
+          <article class="metric">
+            <p class="metric-label">Full-round form</p>
+            <p class="metric-value" id="m-recent">—</p>
+            <p class="metric-hint">Last 5 full rounds</p>
           </article>
         </div>
+
+        <section class="panel">
+          <h2 class="panel-title">Session log</h2>
+          <p class="panel-note">Grouped by day. The note covers every round and drill from that day.</p>
+          <div id="session-log" class="session-log"></div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel-title">Full round trend</h2>
+          <p class="panel-note" id="full-round-note">Each bar is one full round. Drills are left out.</p>
+          <div id="full-round-trend" class="volume-days"></div>
+        </section>
 
         <div class="split">
           <section class="panel">
@@ -80,29 +118,22 @@
         </div>
 
         <section class="panel">
-          <h2 class="panel-title">Competition form</h2>
-          <p class="panel-note">Official meet qual scores from your Results archive (Shotgun Pathway + manual).</p>
+          <h2 class="panel-title">Meet scores</h2>
+          <p class="panel-note">Official qualification totals from Results. These are meet cards, not logged targets.</p>
           <div id="comp-timeline" class="comp-timeline"></div>
         </section>
 
-        <section class="panel">
-          <h2 class="panel-title">Recent sessions</h2>
-          <div class="table-wrap">
-            <table class="data-table" id="rounds-table">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Type</th>
-                  <th>Score</th>
-                  <th>Wind</th>
-                  <th>Place</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </section>
       </div>
+    </section>
+
+    <section id="view-plan" class="view" aria-label="Training plan" hidden>
+      <div class="hero-strip">
+        <div>
+          <h1 class="page-title">Plan</h1>
+          <p class="lede">Periodized plan — low → mid → high, heavy day on weekends, exact shot counts, your drills mixed in. Frequency ramps toward the meet, then tapers.</p>
+        </div>
+      </div>
+      <div id="plan-body"></div>
     </section>
 
     <section id="view-results" class="view" aria-label="Competition results" hidden>
@@ -157,6 +188,10 @@
           <label>
             <span>Location</span>
             <input type="text" name="location" id="f-location" placeholder="Club / range" />
+          </label>
+          <label class="span-2">
+            <span>Day note</span>
+            <input type="text" id="f-notes" placeholder="One note for the whole day — every round and drill" />
           </label>
         </div>
 
@@ -276,7 +311,7 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Stations</h1>
-          <p class="lede">Where your volume goes — and which stations need more work.</p>
+          <p class="lede">High and low, and which bird of the pair, for every station you have shot.</p>
         </div>
       </div>
       <div id="stations-body"></div>
@@ -286,7 +321,7 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Doubles</h1>
-          <p class="lede">Second-target transitions — includes finals and drill doubles.</p>
+          <p class="lede">Regular pairs and reverse pairs are scored apart. Reverse is low then high on station 3, and high then low on station 5.</p>
         </div>
       </div>
       <div id="doubles-body"></div>
@@ -326,6 +361,6 @@
     <p>Local SQLite · Qual 25 · Final 36 (ISSF 2026) · Drills · <kbd>skeet ui</kbd></p>
   </footer>
 
-  <script src="/static/app.js" type="module"></script>
+  <script src="/static/app.js?v=31" type="module"></script>
 </body>
 </html>

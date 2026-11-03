@@ -149,6 +149,35 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
         normalize_saved_template_kinds(conn)
         ensure_competition_table(conn)
         ensure_pathway_seed(conn)
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS day_notes (
+                note_date TEXT PRIMARY KEY,
+                notes TEXT NOT NULL DEFAULT '',
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS plan_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                target_date TEXT NOT NULL,
+                lesson_start TEXT NOT NULL,
+                lesson_end TEXT NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS plan_sessions (
+                week_start TEXT NOT NULL,
+                day_slot INTEGER NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (week_start, day_slot)
+            );
+            """
+        )
+        from skeet_tracker.plan import ensure_plan_defaults
+
+        ensure_plan_defaults(conn)
+        conn.commit()
     return path
 
 

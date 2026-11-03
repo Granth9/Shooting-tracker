@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable
 
-from skeet_tracker.sequence import SequenceSlot
+from skeet_tracker.sequence import SequenceSlot, order_for_shot
 
 # One "rep" expands to one or more clay targets
 BLOCK_KINDS: dict[str, dict[str, Any]] = {
@@ -67,11 +67,16 @@ def list_block_kinds() -> list[dict[str, Any]]:
 def _label(s: SequenceSlot) -> str:
     if s.pair_position == 0:
         return f"Station {s.station} · {s.target_house.capitalize()} single"
-    if s.pair_position == 1:
-        pair = "High pair" if s.target_house == "high" else "Low pair"
-        return f"Station {s.station} · {pair} · 1st"
-    pair = "High pair" if s.target_house == "low" else "Low pair"
-    return f"Station {s.station} · {pair} · 2nd"
+    first = (
+        s.target_house
+        if s.pair_position == 1
+        else ("low" if s.target_house == "high" else "high")
+    )
+    pair = "High pair" if first == "high" else "Low pair"
+    if order_for_shot(s.station, s.target_house, s.pair_position) == "reverse":
+        pair = f"Reverse · {pair}"
+    bird = "1st" if s.pair_position == 1 else "2nd"
+    return f"Station {s.station} · {pair} · {bird}"
 
 
 def _slot_dict(s: SequenceSlot) -> dict[str, Any]:

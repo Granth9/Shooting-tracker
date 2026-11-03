@@ -74,3 +74,17 @@ CREATE TABLE IF NOT EXISTS competition_meets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_competition_meets_year ON competition_meets(year);
+
+CREATE TABLE IF NOT EXISTS day_notes (
+    note_date TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS plan_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    target_date TEXT NOT NULL,
+    lesson_start TEXT NOT NULL,
+    lesson_end TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

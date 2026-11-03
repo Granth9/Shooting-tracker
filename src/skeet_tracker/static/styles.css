@@ -253,6 +253,136 @@ main {
   box-shadow: var(--shadow);
 }
 
+.session-log {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.day-log h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--forest-deep);
+}
+
+.day-note {
+  width: 100%;
+  margin-top: 0.45rem;
+  min-height: 2.6rem;
+  resize: vertical;
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.day-log ul {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+}
+
+.day-log li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+
+.watch-list,
+.miss-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+}
+
+.watch-list li,
+.miss-list li,
+.target-card li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+
+.watch-list .val,
+.target-card strong,
+.miss-list strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.target-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.8rem;
+}
+
+.target-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.85rem 1rem 0.4rem;
+}
+
+.target-card h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1rem;
+  color: var(--forest-deep);
+}
+
+.pair-kicker {
+  margin: 0.65rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.pair-kicker.is-reverse {
+  color: var(--clay);
+}
+
+.target-card ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.target-card li.is-soft strong,
+.watch-list li .val {
+  color: var(--clay);
+}
+
+.last-session-line {
+  margin: 0.2rem 0 0.35rem;
+  font-family: var(--display);
+  font-size: 1.7rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--forest-deep);
+}
+
+.volume-panel .volume-metrics {
+  margin-bottom: 0.75rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.volume-days .vol-row {
+  grid-template-columns: 3.2rem 1fr 9.5rem;
+}
+
+.volume-days .vol-stats {
+  grid-template-columns: 2.2rem 1fr;
+}
+
 .metric-accent {
   background: linear-gradient(145deg, var(--forest) 0%, var(--forest-deep) 100%);
   color: #eef5ea;
@@ -805,6 +935,50 @@ main {
   grid-template-columns: repeat(4, 1fr);
   gap: 0.75rem;
   margin-bottom: 1.2rem;
+}
+
+.meta-grid .span-2 {
+  grid-column: span 2;
+}
+
+.log-table {
+  max-height: 28rem;
+}
+
+.log-note {
+  color: var(--ink-soft);
+  max-width: 22rem;
+}
+
+.pair-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 800px) {
+  .pair-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.pair-card strong {
+  display: block;
+  font-family: var(--display);
+  font-size: 2rem;
+  line-height: 1;
+  margin-top: 0.2rem;
+}
+
+.pair-card.is-watch {
+  border-color: var(--clay);
+}
+
+.takeaway {
+  margin: 0 0 1rem;
+  font-size: 1.05rem;
+  color: var(--forest-deep);
 }
 
 @media (max-width: 800px) {
@@ -1388,4 +1562,475 @@ select:focus {
 
 .meet-form-panel {
   margin-bottom: 1rem;
+}
+
+.plan-settings-actions {
+  display: flex;
+  align-items: end;
+}
+
+.plan-metrics {
+  margin-top: 1rem;
+}
+
+.plan-weeks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+}
+
+.plan-week {
+  min-width: 4.2rem;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.plan-week.is-current {
+  border-color: var(--forest);
+  box-shadow: inset 0 0 0 1px var(--forest);
+}
+
+.plan-week.has-lesson {
+  background: color-mix(in srgb, var(--clay) 12%, var(--surface));
+}
+
+.plan-week-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.plan-week-phase {
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-transform: capitalize;
+  color: var(--forest-deep);
+}
+
+.plan-week-sessions {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.plan-weekly-vol {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--forest-deep);
+  padding: 0.3rem 0;
+  border-top: 1px solid color-mix(in srgb, var(--forest-deep) 15%, transparent);
+  margin-top: 0.3rem;
+}
+
+.plan-load-alert {
+  margin: 0.65rem 0 0;
+  padding: 0.65rem 0.85rem;
+  border-left: 3px solid var(--clay);
+  background: color-mix(in srgb, var(--clay) 12%, transparent);
+  color: var(--forest-deep);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.panel-note.muted {
+  opacity: 0.78;
+  font-size: 0.85rem;
+}
+
+.plan-week-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--clay);
+}
+
+.plan-steps {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.plan-step {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.plan-step p {
+  margin: 0.25rem 0 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.plan-step-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+
+.plan-focus {
+  margin: 0.35rem 0 0.5rem;
+  font-size: 1.02rem;
+}
+
+.plan-detail {
+  margin: 0.2rem 0 0.15rem !important;
+  color: var(--forest-deep) !important;
+  font-weight: 600;
+}
+
+.plan-days {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 0.85rem;
+}
+
+.plan-day {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.85rem 1rem 0.4rem;
+  background: var(--surface);
+}
+
+.plan-day.vol-high {
+  border-color: color-mix(in srgb, var(--clay) 45%, var(--line));
+}
+
+.plan-day.vol-mid {
+  border-color: color-mix(in srgb, var(--forest) 35%, var(--line));
+}
+
+.plan-day-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.plan-day-head h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  color: var(--forest-deep);
+}
+
+.plan-day-vol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.vol-badge {
+  display: inline-block;
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.vol-badge.vol-high {
+  background: color-mix(in srgb, var(--clay) 18%, transparent);
+  color: var(--clay);
+}
+
+.vol-badge.vol-mid {
+  background: color-mix(in srgb, var(--forest) 16%, transparent);
+  color: var(--forest-deep);
+}
+
+.vol-badge.vol-low {
+  background: var(--surface-2, #eef2ea);
+  color: var(--muted);
+}
+
+.vol-badge.vol-taper {
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted);
+  font-style: italic;
+}
+
+.vol-badge.vol-onsite {
+  background: color-mix(in srgb, var(--forest) 12%, transparent);
+  color: var(--forest-deep);
+}
+
+.vol-badge.vol-coach {
+  background: color-mix(in srgb, var(--clay) 12%, transparent);
+  color: var(--clay);
+}
+
+.vol-badge.vol-match,
+.vol-badge.vol-dual_peak,
+.vol-badge.vol-dress,
+.vol-badge.vol-qual_125 {
+  background: color-mix(in srgb, var(--forest-deep) 14%, transparent);
+  color: var(--forest-deep);
+}
+
+.plan-day.vol-dual_peak,
+.plan-day.vol-dress,
+.plan-day.vol-qual_125 {
+  border-color: color-mix(in srgb, var(--forest-deep) 40%, var(--line));
+}
+
+.plan-step-edit {
+  display: flex;
+  gap: 0.15rem;
+  margin-top: 0.25rem;
+}
+
+.plan-step-locked {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.plan-step-edit .btn {
+  padding: 0.15rem 0.4rem;
+  min-width: 1.75rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
+}
+
+.plan-edited-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--clay);
+  vertical-align: middle;
+}
+
+.plan-step.is-mobility .plan-detail {
+  font-style: italic;
+}
+
+.plan-step.is-coach {
+  opacity: 0.85;
+}
+
+.plan-step.is-break {
+  border-left: 3px solid color-mix(in srgb, var(--muted) 50%, transparent);
+  padding-left: 0.65rem;
+  opacity: 0.92;
+}
+
+.plan-step.is-final-seg {
+  border-left: 3px solid color-mix(in srgb, var(--clay) 55%, transparent);
+  padding-left: 0.65rem;
+}
+
+.plan-break-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.plan-freeze-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--clay);
+  vertical-align: middle;
+}
+
+.plan-stability {
+  margin: 0.85rem 0 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px dashed color-mix(in srgb, var(--forest) 35%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--forest) 6%, transparent);
+}
+
+.plan-stability-title {
+  margin: 0 0 0.35rem;
+  font-size: 1rem;
+  color: var(--forest-deep);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+}
+
+.plan-stability-progress {
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--forest);
+}
+
+.plan-stability-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.plan-stability-item {
+  padding: 0.65rem 0.75rem;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid color-mix(in srgb, var(--forest) 18%, var(--line));
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
+}
+
+.plan-stability-item.is-complete {
+  opacity: 0.82;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--forest) 40%, var(--line));
+}
+
+.plan-stability-item strong {
+  display: block;
+  font-size: 0.95rem;
+  color: var(--forest-deep);
+}
+
+.plan-stability-item p {
+  margin: 0.2rem 0 0;
+  font-size: 0.88rem;
+  color: var(--ink-soft);
+}
+
+.plan-stability-item .plan-session-note {
+  margin-top: 0.55rem;
+}
+
+.plan-stability-item .plan-day-actions {
+  margin-top: 0.45rem;
+}
+
+.plan-day-wrap {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.plan-session-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.plan-session-notes {
+  width: 100%;
+  resize: vertical;
+  min-height: 2.6rem;
+  font: inherit;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2, #f7f8f5);
+  color: var(--ink);
+}
+
+.plan-day-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.plan-done-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: color-mix(in srgb, var(--forest) 16%, transparent);
+  color: var(--forest-deep);
+  vertical-align: middle;
+}
+
+.plan-day.is-complete {
+  opacity: 0.92;
+}
+
+.plan-day.is-complete .plan-steps {
+  opacity: 0.75;
+}
+
+.clean-badge {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--clay);
+  background: color-mix(in srgb, var(--clay) 12%, transparent);
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+  vertical-align: middle;
+  margin-left: 0.4rem;
+}
+
+.plan-step.is-pressure {
+  border-left: 3px solid var(--clay);
+  padding-left: 0.6rem;
+}
+
+.plan-week.is-next {
+  border-color: var(--clay);
+}
+
+.plan-metric-focus {
+  font-size: 1.35rem !important;
+  line-height: 1.15;
+}
+
+.plan-week-panel.is-next {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--clay) 35%, transparent);
+}
+
+.btn-ghost {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 0.25rem 0.55rem;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  cursor: pointer;
 }
