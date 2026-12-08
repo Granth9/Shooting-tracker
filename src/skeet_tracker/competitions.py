@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS competition_meets (
     final_score INTEGER,
     selection_aggregate INTEGER,
     rounds_json TEXT,
+    round_times_json TEXT,
     placing INTEGER,
     medal TEXT CHECK(medal IS NULL OR medal IN ('gold', 'silver', 'bronze')),
     source_url TEXT,
@@ -40,6 +41,9 @@ CREATE INDEX IF NOT EXISTS idx_competition_meets_year ON competition_meets(year)
 
 def ensure_competition_table(conn: sqlite3.Connection) -> None:
     conn.executescript(_CREATE_TABLE_SQL)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(competition_meets)")}
+    if "round_times_json" not in columns:
+        conn.execute("ALTER TABLE competition_meets ADD COLUMN round_times_json TEXT")
     conn.commit()
 
 
@@ -74,8 +78,54 @@ def _normalize_rounds(rounds: list[int] | str | None) -> list[int] | None:
     return [int(x) for x in rounds]
 
 
+def _course_review(
+    rounds: list[int], times: list[str | None],
+) -> list[dict[str, Any]]:
+    courses = []
+    previous = None
+    for start in range(0, len(rounds), 5):
+        entries = []
+        for index, score in enumerate(rounds[start:start + 5], start):
+            stamp = times[index] if index < len(times) else None
+            current = datetime.fromisoformat(stamp) if stamp else None
+            gap = None
+            if previous and current and previous.date() == current.date():
+                gap = int((current - previous).total_seconds() // 60)
+            entries.append({"round": index + 1, "score": score, "time": stamp, "gap_minutes": gap})
+            previous = current
+        courses.append({
+            "rounds": entries,
+            "total": sum(entry["score"] for entry in entries),
+            "possible": 25 * len(entries),
+            "spread": max(entry["score"] for entry in entries) - min(entry["score"] for entry in entries),
+        })
+    return courses
+
+
+def _normalize_round_times(values: list[str | None], rounds: list[int] | None) -> list[str | None]:
+    if not any(values):
+        return []
+    if len(values) != len(rounds or []):
+        raise ValueError("Round timestamps must match the number of round scores.")
+    times: list[str | None] = []
+    previous = None
+    for value in values:
+        if not value:
+            times.append(None)
+            continue
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", value):
+            raise ValueError("Use a local date and time for each recorded round timestamp.")
+        current = datetime.fromisoformat(value)
+        if previous is not None and current < previous:
+            raise ValueError("Round timestamps must be in chronological order.")
+        previous = current
+        times.append(value)
+    return times
+
+
 def _row_to_meet(row: sqlite3.Row) -> dict[str, Any]:
     rounds = json.loads(row["rounds_json"]) if row["rounds_json"] else None
+    round_times = json.loads(row["round_times_json"]) if row["round_times_json"] else []
     rounds_sum = sum(rounds) if rounds else None
     return {
         "meet_id": row["meet_id"],
@@ -90,6 +140,8 @@ def _row_to_meet(row: sqlite3.Row) -> dict[str, Any]:
         "selection_aggregate": row["selection_aggregate"],
         "rounds": rounds,
         "rounds_sum": rounds_sum,
+        "round_times": round_times,
+        "course_review": _course_review(rounds or [], round_times),
         "placing": row["placing"],
         "medal": row["medal"],
         "source_url": row["source_url"],
@@ -189,14 +241,25 @@ def save_meet(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, An
         pass
 
     meet_id = (payload.get("meet_id") or "").strip() or str(uuid.uuid4())
+    round_times = payload.get("round_times")
+    if round_times is None:
+        existing = conn.execute(
+            "SELECT rounds_json, round_times_json FROM competition_meets WHERE meet_id = ?", (meet_id,),
+        ).fetchone()
+        round_times = (
+            json.loads(existing["round_times_json"])
+            if existing and existing["round_times_json"] and rounds == json.loads(existing["rounds_json"] or "null")
+            else []
+        )
+    round_times = _normalize_round_times(round_times, rounds)
     now = datetime.now().isoformat(sep=" ", timespec="seconds")
     conn.execute(
         """
         INSERT INTO competition_meets (
             meet_id, event_date, date_precision, year, name, category, level,
-            qualification_score, final_score, selection_aggregate, rounds_json,
+            qualification_score, final_score, selection_aggregate, rounds_json, round_times_json,
             placing, medal, source_url, source_label, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(meet_id) DO UPDATE SET
             event_date = excluded.event_date,
             date_precision = excluded.date_precision,
@@ -208,6 +271,7 @@ def save_meet(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, An
             final_score = excluded.final_score,
             selection_aggregate = excluded.selection_aggregate,
             rounds_json = excluded.rounds_json,
+            round_times_json = excluded.round_times_json,
             placing = excluded.placing,
             medal = excluded.medal,
             source_url = excluded.source_url,
@@ -228,6 +292,7 @@ def save_meet(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, An
             if payload.get("selection_aggregate") is not None
             else None,
             json.dumps(rounds) if rounds is not None else None,
+            json.dumps(round_times) if round_times else None,
             int(payload["placing"]) if payload.get("placing") is not None else None,
             medal,
             (payload.get("source_url") or None),
@@ -296,11 +361,20 @@ def results_payload(conn: sqlite3.Connection) -> dict[str, Any]:
 
     seasons = sorted(by_year.values(), key=lambda s: s["year"], reverse=True)
     timeline = competition_timeline(conn)
+    fall = next((meet for meet in meets if meet["meet_id"] == "2026-fall-selection-m21"), None)
     return {
         "empty": len(meets) == 0,
         "meets": meets,
         "seasons": seasons,
         "timeline": timeline,
+        "selection_benchmark": {
+            "qualification": fall["qualification_score"],
+            "selection_total": fall["selection_aggregate"],
+            "qualification_eighth": 237,
+            "selection_eighth": 472,
+            "results_source": "https://docs.google.com/spreadsheets/d/1nhqxBJHK_V2Vk79OWGCjV6UpzdDsgaGc/htmlview",
+            "procedures_source": "https://usashooting.org/app/uploads/2026/11/2027-USA-Shotgun-Selection-Procedures.pdf",
+        } if fall else None,
         "totals": {
             "meets": len(meets),
             "gold": sum(1 for m in meets if m["medal"] == "gold"),

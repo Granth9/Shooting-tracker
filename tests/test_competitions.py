@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from skeet_tracker.competitions import (
     delete_meet,
     ensure_pathway_seed,
+    get_meet,
     parse_rounds_text,
     results_payload,
     save_meet,
@@ -123,3 +126,35 @@ def test_save_updates_existing(tmp_path):
         assert row["name"] == "Custom Updated"
         assert row["qualification_score"] == 110
         assert json.loads(row["rounds_json"]) == [22, 22, 22, 22, 22]
+
+
+def test_course_review_uses_recorded_times_and_ignores_overnight_gaps(tmp_path):
+    db = tmp_path / "round-times.db"
+    init_db(db)
+    with get_connection(db) as conn:
+        fall = get_meet(conn, "2026-fall-selection-m21")
+        assert [course["total"] for course in fall["course_review"]] == [115, 119]
+        assert fall["round_times"] == []
+
+        entry = {
+            "meet_id": "timed-cup",
+            "name": "Timed Cup",
+            "year": 2026,
+            "rounds": [21, 23, 22, 25, 24, 23],
+            "round_times": [
+                "2026-12-01T09:00", "2026-12-01T10:10", None,
+                "2026-12-01T13:00", "2026-12-02T09:00", "2026-12-02T10:00",
+            ],
+        }
+        saved = save_meet(conn, entry)
+        first, remaining = saved["course_review"]
+        assert (first["total"], first["possible"], first["spread"]) == (115, 125, 4)
+        assert remaining["possible"] == 25
+        assert [r["gap_minutes"] for r in first["rounds"]] == [None, 70, None, None, None]
+        assert remaining["rounds"][0]["gap_minutes"] == 60
+
+        with pytest.raises(ValueError, match="chronological"):
+            save_meet(conn, {**entry, "round_times": entry["round_times"][::-1]})
+        amended = {key: value for key, value in entry.items() if key != "round_times"}
+        assert save_meet(conn, amended)["round_times"] == entry["round_times"]
+        assert save_meet(conn, {**amended, "rounds": [20, 24]})["round_times"] == []

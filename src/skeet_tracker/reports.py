@@ -148,7 +148,7 @@ def report_readiness(
     conn: sqlite3.Connection,
     banister: Optional[BanisterParams] = None,
 ) -> str:
-    lines = ["=== Peak Readiness ===", ""]
+    lines = ["=== Peak readiness (shape) ===", ""]
     loads = fetch_training_loads(conn)
     rounds = fetch_rounds(conn)
     rates = round_hit_rates(rounds)
@@ -157,9 +157,10 @@ def report_readiness(
     if not workloads:
         lines.append("No training loads recorded. Use `skeet add-load` first.")
         lines.append("")
-        # Still compute PRS with ACWR undefined if we have rounds
         prs = compute_prs(rates, acwr=None, banister_p=None)
-        lines.append(f"PRS (without ACWR): {prs.prs:.1f}")
+        lines.append(f"Status: {prs.status_label}")
+        lines.append(f"  {prs.status_detail}")
+        lines.append(f"  Form: {prs.form_signal} · Load: {prs.load_signal}")
         lines.append(f"  RFR: {_fmt(prs.rfr)}")
         lines.append(f"  Slope_Form (last 10): {_fmt(prs.slope_form, 4)}")
         lines.append(f"  Short-term rate: {_pct(prs.short_term_rate)}")
@@ -173,14 +174,17 @@ def report_readiness(
     last_acwr = acwrs[-1] if acwrs else None
     prs = compute_prs(rates, acwr=last_acwr, banister_p=last_p)
 
+    lines.append(f"Status: {prs.status_label}")
+    lines.append(f"  {prs.status_detail}")
+    lines.append(f"  Form: {prs.form_signal} · Load: {prs.load_signal}")
+    lines.append("")
     lines.append(f"Load days: {days[0]} → {days[-1]} ({len(days)} days)")
     lines.append(f"Latest Banister p(t): {_fmt(last_p)}")
     lines.append(f"Latest ACWR: {_fmt(last_acwr)}  zone={prs.acwr_zone}")
     lines.append(f"Φ_Taper: {_fmt(prs.phi_taper)}")
     lines.append("")
-    lines.append(f"PRS: {prs.prs:.1f} / 100")
-    lines.append(f"  RFR: {_fmt(prs.rfr)}")
-    lines.append(f"  Slope_Form (last 10): {_fmt(prs.slope_form, 4)}")
-    lines.append(f"  Short-term (5): {_pct(prs.short_term_rate)}")
-    lines.append(f"  Long-term (25): {_pct(prs.long_term_rate)}")
+    lines.append(f"RFR: {_fmt(prs.rfr)}")
+    lines.append(f"Slope_Form (last 10): {_fmt(prs.slope_form, 4)}")
+    lines.append(f"Short-term (5): {_pct(prs.short_term_rate)}")
+    lines.append(f"Long-term (25): {_pct(prs.long_term_rate)}")
     return "\n".join(lines)

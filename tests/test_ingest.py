@@ -7,6 +7,7 @@ import pytest
 from skeet_tracker.db import init_db
 from skeet_tracker.ingest import (
     IngestError,
+    count_rounds_for_plan_week,
     insert_round,
     resolve_shot,
     validate_round,
@@ -165,3 +166,38 @@ def test_insert_drill_custom_count(tmp_path):
 def test_sequences_cover_expected_counts():
     assert len(ISSF_SEQUENCE) == 25
     assert len(ISSF_FINAL_36) == 36
+
+
+def test_insert_round_stores_plan_session_link(tmp_path):
+    db = tmp_path / "plan-link.db"
+    init_db(db)
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    rid = insert_round(
+        conn,
+        RoundInput(
+            round_id="r-plan-link",
+            event_type="practice",
+            format="issf_25",
+            shots=_perfect_25(),
+            plan_week_start="2026-11-24",
+            plan_day_slot=2,
+            plan_step_index=3,
+            plan_template_id="tpl-abc",
+        ),
+    )
+    row = conn.execute(
+        """
+        SELECT plan_week_start, plan_day_slot, plan_step_index, plan_template_id
+        FROM rounds WHERE round_id = ?
+        """,
+        (rid,),
+    ).fetchone()
+    assert row["plan_week_start"] == "2026-11-24"
+    assert row["plan_day_slot"] == 2
+    assert row["plan_step_index"] == 3
+    assert row["plan_template_id"] == "tpl-abc"
+    counts = count_rounds_for_plan_week(conn, "2026-11-24")
+    assert counts[2] == 1
+    conn.close()

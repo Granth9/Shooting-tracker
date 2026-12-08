@@ -13,7 +13,11 @@ CREATE TABLE IF NOT EXISTS rounds (
     weather_condition TEXT,
     wind_speed_mph INTEGER CHECK(wind_speed_mph IS NULL OR wind_speed_mph >= 0),
     choke_used TEXT,
-    notes TEXT
+    notes TEXT,
+    plan_week_start TEXT,
+    plan_day_slot INTEGER,
+    plan_step_index INTEGER,
+    plan_template_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS shots (
@@ -65,6 +69,7 @@ CREATE TABLE IF NOT EXISTS competition_meets (
     final_score INTEGER,
     selection_aggregate INTEGER,
     rounds_json TEXT,
+    round_times_json TEXT,
     placing INTEGER,
     medal TEXT CHECK(medal IS NULL OR medal IN ('gold', 'silver', 'bronze')),
     source_url TEXT,
@@ -74,6 +79,16 @@ CREATE TABLE IF NOT EXISTS competition_meets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_competition_meets_year ON competition_meets(year);
+
+CREATE TABLE IF NOT EXISTS off_range_activities (
+    activity_id INTEGER PRIMARY KEY,
+    activity_date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('strength', 'aerobic', 'mobility', 'recovery', 'other')),
+    title TEXT NOT NULL,
+    minutes INTEGER CHECK(minutes IS NULL OR minutes BETWEEN 1 AND 1440),
+    completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS idx_off_range_activities_date ON off_range_activities(activity_date);
 
 CREATE TABLE IF NOT EXISTS day_notes (
     note_date TEXT PRIMARY KEY,

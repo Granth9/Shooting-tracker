@@ -111,6 +111,12 @@ def linear_slope(values: Sequence[float]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class PeakReadiness:
+    """Peak-shape readiness for competition form + load.
+
+    Headline is ``status`` / ``status_label`` — not a fake /100 grade.
+    ``prs`` is kept as a legacy composite for old reports/tests only.
+    """
+
     prs: float
     rfr: float | None
     slope_form: float
@@ -120,6 +126,11 @@ class PeakReadiness:
     short_term_rate: float | None
     long_term_rate: float | None
     banister_p: float | None
+    status: str = "unknown"
+    status_label: str = "Unknown"
+    status_detail: str = ""
+    form_signal: str = "unknown"
+    load_signal: str = "unknown"
 
 
 def round_hit_rates(
@@ -135,16 +146,120 @@ def round_hit_rates(
     return rates
 
 
+def _form_signal(
+    rfr: float | None,
+    slope: float,
+    *,
+    short_rate: float | None,
+) -> str:
+    """rising | holding | fading | unknown — relative to your own baseline."""
+    if rfr is None and short_rate is None:
+        return "unknown"
+    # Small edges matter for high-90s shooters; don't require huge RFR swings.
+    if (rfr is not None and rfr >= 1.015) or slope >= 0.008:
+        return "rising"
+    if (rfr is not None and rfr <= 0.985) or slope <= -0.008:
+        return "fading"
+    return "holding"
+
+
+def _load_signal(acwr: float | None, zone: str) -> str:
+    """taper_ready | sweet | high | low | unknown."""
+    if acwr is None or zone == "undefined":
+        return "unknown"
+    if zone == "danger" or acwr > 1.45:
+        return "high"
+    if acwr < 0.75:
+        return "low"
+    # Near classic taper ACWR — freshening without going flat
+    if abs(acwr - 0.95) <= 0.08:
+        return "taper_ready"
+    if zone == "sweet_spot":
+        return "sweet"
+    return "high" if acwr > 1.3 else "low"
+
+
+def _readiness_status(
+    form: str,
+    load: str,
+    *,
+    short_rate: float | None,
+) -> tuple[str, str, str]:
+    """Return (status_id, label, one-line detail)."""
+    level = ""
+    if short_rate is not None:
+        level = f" Recent full rounds ~{short_rate * 100:.0f}%."
+
+    if load == "high":
+        return (
+            "overloaded",
+            "Overloaded",
+            "Recent load is high vs your chronic average — ease volume before chasing peak shape."
+            + level,
+        )
+    if load == "low":
+        return (
+            "underloaded",
+            "Underloaded",
+            "Load has dropped a lot vs chronic — fine for rest, thin if you still need build weeks."
+            + level,
+        )
+    if form == "fading":
+        return (
+            "form_soft",
+            "Form soft",
+            "Last rounds are a bit under your own baseline — quality over junk volume."
+            + level,
+        )
+    if load == "taper_ready" and form in ("holding", "rising"):
+        return (
+            "taper_ready",
+            "Taper-ready",
+            "Form is holding and load is in a freshening band — good peak-week shape."
+            + level,
+        )
+    if form == "rising":
+        return (
+            "rising",
+            "Rising",
+            "Recent rounds are trending above your baseline — keep the work clean."
+            + level,
+        )
+    if form == "holding" and load in ("sweet", "taper_ready"):
+        return (
+            "holding",
+            "Holding strong",
+            "Form is steady vs your baseline and load is in a sensible band. "
+            "For high-90s shooters this is a good reading — not a failed /100 grade."
+            + level,
+        )
+    if form == "unknown" and load == "unknown":
+        return (
+            "unknown",
+            "Not enough data",
+            "Log full rounds and training loads to judge peak shape.",
+        )
+    return (
+        "building",
+        "Building",
+        "Training shape is in progress — watch form vs baseline and keep ACWR out of the red."
+        + level,
+    )
+
+
 def compute_prs(
     round_rates: Sequence[float],
     acwr: float | None,
     banister_p: float | None = None,
 ) -> PeakReadiness:
-    """
-    PRS = min(100, max(0, (RFR*40) + (Slope_Form*20 + 20) + (Phi_Taper*20)))
+    """Competition-form readiness: status + signals (legacy PRS kept for compat).
 
-    Slope_Form is the linear regression slope over the last 10 rounds (hit rates).
-    RFR = short(5) / long(25).
+    Signals:
+      RFR = short(5) / long(25) hit rate
+      Slope_Form = OLS slope over last 10 round hit rates
+      Phi_Taper from ACWR (best near 0.95)
+
+    Headline for the UI is ``status_label``, not PRS/100.
     """
     rates = list(round_rates)
     short = rates[-5:] if rates else []
@@ -163,9 +278,14 @@ def compute_prs(
     window = rates[-10:]
     slope = linear_slope(window)
     phi = taper_factor(acwr)
-    # Clamp phi contribution input; negative phi still allowed in formula then clamped
+    zone = acwr_zone(acwr)
+    # Legacy composite — not the UI headline (high-90s shooters top out ~75–85).
     raw = rfr_term + (slope * 20.0 + 20.0) + (phi * 20.0)
     prs = min(100.0, max(0.0, raw))
+
+    form = _form_signal(rfr, slope, short_rate=short_rate)
+    load = _load_signal(acwr, zone)
+    status, label, detail = _readiness_status(form, load, short_rate=short_rate)
 
     return PeakReadiness(
         prs=prs,
@@ -173,10 +293,15 @@ def compute_prs(
         slope_form=slope,
         phi_taper=phi,
         acwr=acwr,
-        acwr_zone=acwr_zone(acwr),
+        acwr_zone=zone,
         short_term_rate=short_rate,
         long_term_rate=long_rate,
         banister_p=banister_p,
+        status=status,
+        status_label=label,
+        status_detail=detail,
+        form_signal=form,
+        load_signal=load,
     )
 
 

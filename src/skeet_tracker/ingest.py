@@ -200,8 +200,54 @@ def validate_round(round_input: RoundInput) -> list[ShotRecord]:
     ]
 
 
+def ensure_rounds_plan_link_columns(conn: sqlite3.Connection) -> None:
+    """Add nullable plan-session identity columns on rounds (idempotent)."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(rounds)")}
+    for name, decl in (
+        ("plan_week_start", "TEXT"),
+        ("plan_day_slot", "INTEGER"),
+        ("plan_step_index", "INTEGER"),
+        ("plan_template_id", "TEXT"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE rounds ADD COLUMN {name} {decl}")
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_rounds_plan_session
+            ON rounds(plan_week_start, plan_day_slot)
+        """
+    )
+
+
+def count_rounds_for_plan_week(
+    conn: sqlite3.Connection, week_start: str
+) -> dict[int, int]:
+    """Map plan_day_slot → linked round count for a plan week."""
+    ensure_rounds_plan_link_columns(conn)
+    if not week_start:
+        return {}
+    rows = conn.execute(
+        """
+        SELECT plan_day_slot, COUNT(*) AS n
+        FROM rounds
+        WHERE plan_week_start = ? AND plan_day_slot IS NOT NULL
+        GROUP BY plan_day_slot
+        """,
+        (week_start,),
+    ).fetchall()
+    out: dict[int, int] = {}
+    for row in rows:
+        slot = row["plan_day_slot"] if hasattr(row, "keys") else row[0]
+        n = row["n"] if hasattr(row, "keys") else row[1]
+        if slot is None:
+            continue
+        out[int(slot)] = int(n)
+    return out
+
+
 def insert_round(conn: sqlite3.Connection, round_input: RoundInput) -> str:
     """Validate and insert a session with shots. Returns round_id."""
+    ensure_rounds_plan_link_columns(conn)
     shots = validate_round(round_input)
     ts = round_input.timestamp or datetime.now()
     if isinstance(ts, datetime):
@@ -215,8 +261,9 @@ def insert_round(conn: sqlite3.Connection, round_input: RoundInput) -> str:
             INSERT INTO rounds (
                 round_id, timestamp, event_type, format, drill_name,
                 location, round_number, weather_condition, wind_speed_mph,
-                choke_used, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                choke_used, notes,
+                plan_week_start, plan_day_slot, plan_step_index, plan_template_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 round_input.round_id,
@@ -230,6 +277,10 @@ def insert_round(conn: sqlite3.Connection, round_input: RoundInput) -> str:
                 round_input.wind_speed_mph,
                 round_input.choke_used,
                 round_input.notes,
+                round_input.plan_week_start,
+                round_input.plan_day_slot,
+                round_input.plan_step_index,
+                round_input.plan_template_id,
             ),
         )
     except sqlite3.IntegrityError as exc:
@@ -334,6 +385,10 @@ def round_from_dict(data: dict[str, Any]) -> RoundInput:
         choke_used=data.get("choke_used"),
         notes=data.get("notes"),
         timestamp=timestamp,
+        plan_week_start=data.get("plan_week_start"),
+        plan_day_slot=data.get("plan_day_slot"),
+        plan_step_index=data.get("plan_step_index"),
+        plan_template_id=data.get("plan_template_id"),
     )
 
 
@@ -358,7 +413,9 @@ def fetch_all_shots(conn: sqlite3.Connection) -> list[sqlite3.Row]:
             r.round_number,
             r.wind_speed_mph,
             r.timestamp,
-            r.location
+            r.location,
+            r.plan_week_start,
+            r.plan_day_slot
         FROM shots s
         JOIN rounds r ON r.round_id = s.round_id
         ORDER BY r.timestamp, s.sequence_order

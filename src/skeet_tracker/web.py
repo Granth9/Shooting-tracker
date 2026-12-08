@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -23,6 +24,7 @@ from skeet_tracker.api_data import (
     readiness_payload,
     save_day_note,
     sequence_payload,
+    station_comparison_payload,
     stations_payload,
 )
 from skeet_tracker.ballistics import BallisticParams, summarize_engagement
@@ -32,11 +34,26 @@ from skeet_tracker.drills import delete_template, get_template, save_template
 from skeet_tracker.ingest import IngestError, insert_round, insert_training_load
 from skeet_tracker.models import RoundInput, ShotInput, TrainingLoad
 from skeet_tracker.plan import (
+    add_extra_drill_to_plan,
+    add_scheduling_rule,
+    adjust_ammo_remaining,
     build_training_plan,
+    debit_linked_round_ammo,
+    fetch_plan_sessions,
+    move_plan_day,
     save_plan_drills,
     save_plan_session,
     save_plan_stability,
+    save_planner_prefs,
+    set_coach_question,
     set_plan_settings,
+    weather_skip_day,
+)
+from skeet_tracker.plan_block import (
+    approve_week_block,
+    clear_week_block,
+    replace_block_session,
+    use_block_backup,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -65,6 +82,10 @@ class RoundBody(BaseModel):
     weather_condition: Optional[str] = None
     choke_used: Optional[str] = None
     notes: Optional[str] = None
+    plan_week_start: Optional[str] = None
+    plan_day_slot: Optional[int] = Field(default=None, ge=1, le=14)
+    plan_step_index: Optional[int] = Field(default=None, ge=0)
+    plan_template_id: Optional[str] = None
     shots: list[ShotBody]
 
 
@@ -99,6 +120,7 @@ class MeetBody(BaseModel):
     selection_aggregate: Optional[int] = None
     rounds: Optional[list[int]] = None
     rounds_text: Optional[str] = None
+    round_times: Optional[list[str | None]] = Field(default=None, max_length=40)
     placing: Optional[int] = None
     medal: Optional[Literal["gold", "silver", "bronze"]] = None
     source_url: Optional[str] = None
@@ -109,6 +131,15 @@ class MeetBody(BaseModel):
 class DayNoteBody(BaseModel):
     note_date: str
     notes: str = ""
+
+
+class OffRangeActivityBody(BaseModel):
+    activity_id: int | None = Field(default=None, ge=1)
+    activity_date: date
+    kind: Literal["strength", "aerobic", "mobility", "recovery", "other"]
+    title: str = Field(min_length=1, max_length=120)
+    minutes: int | None = Field(default=None, ge=1, le=1440)
+    completed: bool = False
 
 
 class LoadBody(BaseModel):
@@ -122,6 +153,9 @@ class PlanSettingsBody(BaseModel):
     lesson_start: Optional[str] = None
     lesson_end: Optional[str] = None
     coach_notes: Optional[str] = None
+    next_comp_start: Optional[str] = None
+    next_comp_end: Optional[str] = None
+    ammo_remaining: Optional[int] = Field(default=None, ge=0)
 
 
 class PlanSessionBody(BaseModel):
@@ -130,6 +164,66 @@ class PlanSessionBody(BaseModel):
     notes: Optional[str] = None
     completed: Optional[bool] = None
     session: Optional[dict[str, Any]] = None
+    rpe: Optional[int] = Field(default=None, ge=1, le=10)
+    skipped: Optional[bool] = None
+    clear_date_override: Optional[bool] = None
+
+
+class PlanExtraDrillBody(BaseModel):
+    drill_name: str = Field(min_length=1)
+    template_id: Optional[str] = None
+    week_start: Optional[str] = None
+    day_slot: Optional[int] = Field(default=None, ge=1, le=14)
+
+
+class PlanSessionMoveBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
+    target_date: Optional[str] = None
+
+
+class PlanLogLinkBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
+    round_id: str = Field(min_length=1)
+
+
+class PlanCoachQuestionBody(BaseModel):
+    text: Optional[str] = None
+    resolve: bool = False
+    resolution: Optional[str] = None
+
+
+class PlanRuleBody(BaseModel):
+    rule: str
+    day_type: Optional[str] = None
+    detail: Optional[str] = None
+    skip_keeps_session_next: Optional[bool] = None
+    blackout_prefer_skip: Optional[bool] = None
+    short_high_days: Optional[bool] = None
+
+
+class PlanWeatherSkipBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
+
+
+class PlanBlockApproveBody(BaseModel):
+    review_date: Optional[str] = None
+    sessions: Optional[list[dict[str, Any]]] = None
+
+
+class PlanBlockReplaceBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
+    session: dict[str, Any]
+    scope: Literal["this_day", "future"] = "this_day"
+    as_backup: bool = False
+
+
+class PlanBlockBackupBody(BaseModel):
+    week_start: str
+    day_slot: int = Field(ge=1, le=14)
 
 
 class PlanStabilityBody(BaseModel):
@@ -301,6 +395,56 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         with get_connection(app.state.db_path) as conn:
             return build_training_plan(conn)
 
+    @app.get("/api/plan/off-range")
+    def api_off_range_calendar(week_start: date) -> dict[str, Any]:
+        if week_start.weekday() != 0 or week_start > date.max - timedelta(days=6):
+            raise HTTPException(422, "Choose a Monday with room for the full week.")
+        end = week_start + timedelta(days=6)
+        with get_connection(app.state.db_path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM off_range_activities WHERE activity_date BETWEEN ? AND ? "
+                "ORDER BY activity_date, activity_id",
+                (week_start.isoformat(), end.isoformat()),
+            ).fetchall()
+        return {"week_start": week_start, "week_end": end, "activities": [dict(row) for row in rows]}
+
+    @app.post("/api/plan/off-range")
+    def api_off_range_save(payload: OffRangeActivityBody) -> dict[str, int]:
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(422, "Enter an activity name.")
+        values = (payload.activity_date.isoformat(), payload.kind, title, payload.minutes, payload.completed)
+        with get_connection(app.state.db_path) as conn:
+            if payload.activity_id is None:
+                cursor = conn.execute(
+                    "INSERT INTO off_range_activities (activity_date, kind, title, minutes, completed) "
+                    "VALUES (?, ?, ?, ?, ?)", values,
+                )
+                return {"activity_id": cursor.lastrowid}
+            result = conn.execute(
+                "UPDATE off_range_activities SET activity_date = ?, kind = ?, title = ?, minutes = ?, "
+                "completed = ? WHERE activity_id = ?", (*values, payload.activity_id),
+            )
+            if result.rowcount != 1:
+                raise HTTPException(404, "Off-range activity not found.")
+            return {"activity_id": payload.activity_id}
+
+    @app.delete("/api/plan/off-range/{activity_id}")
+    def api_off_range_delete(activity_id: int) -> dict[str, bool]:
+        with get_connection(app.state.db_path) as conn:
+            result = conn.execute("DELETE FROM off_range_activities WHERE activity_id = ?", (activity_id,))
+            if result.rowcount != 1:
+                raise HTTPException(404, "Off-range activity not found.")
+        return {"ok": True}
+
+    @app.get("/api/plan/station-results")
+    def api_plan_station_results(review_date: date | None = None) -> dict[str, Any]:
+        with get_connection(app.state.db_path) as conn:
+            try:
+                return station_comparison_payload(conn, review_date=review_date)
+            except OverflowError as exc:
+                raise HTTPException(422, "Choose a date with room for both review windows.") from exc
+
     @app.post("/api/plan/settings")
     def api_plan_settings(payload: PlanSettingsBody) -> dict[str, Any]:
         try:
@@ -311,6 +455,9 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     lesson_start=payload.lesson_start,
                     lesson_end=payload.lesson_end,
                     coach_notes=payload.coach_notes,
+                    next_comp_start=payload.next_comp_start,
+                    next_comp_end=payload.next_comp_end,
+                    ammo_remaining=payload.ammo_remaining,
                 )
                 return build_training_plan(conn)
         except ValueError as exc:
@@ -321,24 +468,39 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         with get_connection(app.state.db_path) as conn:
             return save_plan_drills(conn)
 
+    @app.post("/api/plan/session/add-drill")
+    def api_plan_add_extra_drill(payload: PlanExtraDrillBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return add_extra_drill_to_plan(
+                    conn,
+                    drill_name=payload.drill_name,
+                    template_id=payload.template_id,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.post("/api/plan/session")
     def api_plan_session(payload: PlanSessionBody) -> dict[str, Any]:
         try:
             import json
 
-            from skeet_tracker.plan import fetch_plan_sessions
-
             with get_connection(app.state.db_path) as conn:
                 session_json = None
                 clear_session = False
+                prior = fetch_plan_sessions(conn, payload.week_start).get(
+                    int(payload.day_slot), {}
+                )
+                was_done = bool(prior.get("completed"))
+                already_debited = int(prior.get("ammo_debited") or 0)
                 if payload.completed is True:
                     # Prefer client-edited session, then saved draft, then live plan
                     if payload.session is not None:
                         session_json = json.dumps(payload.session)
                     else:
-                        draft = fetch_plan_sessions(conn, payload.week_start).get(
-                            int(payload.day_slot), {}
-                        ).get("session_json")
+                        draft = prior.get("session_json")
                         if draft:
                             session_json = draft
                         else:
@@ -360,7 +522,25 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     completed=payload.completed,
                     session_json=session_json,
                     clear_session=clear_session,
+                    rpe=payload.rpe,
+                    skipped=payload.skipped,
+                    clear_date_override=bool(payload.clear_date_override),
                 )
+                # Ammo ledger: Complete charges only the remainder after linked saves
+                snap_for_ammo = session_json or prior.get("session_json")
+                shells = 0
+                if snap_for_ammo:
+                    try:
+                        frozen = json.loads(snap_for_ammo)
+                        shells = int((frozen or {}).get("estimated_shots") or 0)
+                    except (TypeError, json.JSONDecodeError, ValueError):
+                        shells = 0
+                if shells > 0:
+                    remainder = max(0, shells - already_debited)
+                    if payload.completed is True and not was_done and remainder > 0:
+                        adjust_ammo_remaining(conn, -remainder)
+                    elif payload.completed is False and was_done and remainder > 0:
+                        adjust_ammo_remaining(conn, remainder)
                 # Completing a coach day promotes session notes → lasting coach notes
                 if payload.completed is True and (payload.notes or "").strip():
                     plan_peek = build_training_plan(conn)
@@ -378,10 +558,19 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                             )
                         break
                 plan = build_training_plan(conn)
+                evidence_days = [
+                    d
+                    for d in (plan.get("this_week", {}).get("days") or [])
+                    + ((plan.get("next_week") or {}).get("days") or [])
+                    if d.get("evidence")
+                ]
                 return {
                     "ok": True,
                     "session": status,
                     "this_week": plan["this_week"],
+                    "next_week": plan.get("next_week"),
+                    "next_session": plan.get("next_session"),
+                    "planner_decision": plan.get("planner_decision"),
                     "rebuilt": bool(payload.completed is True),
                     "soft_reassessed": bool(
                         plan.get("this_week", {}).get("soft_reassessed")
@@ -389,7 +578,154 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     "soft_pivoted": bool(
                         plan.get("this_week", {}).get("soft_pivoted")
                     ),
+                    "evidence_updated": bool(
+                        payload.completed is True and evidence_days
+                    ),
                 }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/session/move")
+    def api_plan_session_move(payload: PlanSessionMoveBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return move_plan_day(
+                    conn,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                    target_date=payload.target_date,
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/session/link-log")
+    def api_plan_link_log(payload: PlanLogLinkBody) -> dict[str, bool]:
+        with get_connection(app.state.db_path) as conn:
+            saved = fetch_plan_sessions(conn, payload.week_start).get(payload.day_slot, {})
+            if not saved.get("completed") or saved.get("skipped"):
+                raise HTTPException(409, "Choose a completed session.")
+            result = conn.execute(
+                """
+                UPDATE rounds SET plan_week_start = ?, plan_day_slot = ?
+                WHERE round_id = ? AND plan_week_start IS NULL AND plan_day_slot IS NULL
+                  AND date(timestamp) BETWEEN date(?) AND date(?, '+6 days')
+                """,
+                (payload.week_start, payload.day_slot, payload.round_id, payload.week_start, payload.week_start),
+            )
+            if result.rowcount != 1:
+                raise HTTPException(409, "The log is already linked or outside that week.")
+        return {"ok": True}
+
+    @app.post("/api/plan/weather-skip")
+    def api_plan_weather_skip(payload: PlanWeatherSkipBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return weather_skip_day(
+                    conn,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/coach-question")
+    def api_plan_coach_question(payload: PlanCoachQuestionBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                settings = set_coach_question(
+                    conn,
+                    text=payload.text,
+                    resolve=payload.resolve,
+                    resolution=payload.resolution,
+                )
+                plan = build_training_plan(conn)
+                return {
+                    "ok": True,
+                    "coach_question": settings.get("planner_prefs", {}).get(
+                        "open_coach_question"
+                    ),
+                    "planner_prefs": settings.get("planner_prefs"),
+                    "this_week": plan["this_week"],
+                    "next_session": plan.get("next_session"),
+                }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/rules")
+    def api_plan_rules(payload: PlanRuleBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                if payload.rule:
+                    add_scheduling_rule(
+                        conn,
+                        rule=payload.rule,
+                        day_type=payload.day_type,
+                        detail=payload.detail,
+                    )
+                prefs_update: dict[str, Any] = {}
+                if payload.skip_keeps_session_next is not None:
+                    prefs_update["skip_keeps_session_next"] = bool(
+                        payload.skip_keeps_session_next
+                    )
+                if payload.blackout_prefer_skip is not None:
+                    prefs_update["blackout_prefer_skip"] = bool(
+                        payload.blackout_prefer_skip
+                    )
+                if payload.short_high_days is not None:
+                    prefs_update["short_high_days"] = bool(payload.short_high_days)
+                if prefs_update:
+                    save_planner_prefs(conn, prefs_update)
+                plan = build_training_plan(conn)
+                return {
+                    "ok": True,
+                    "planner_prefs": plan.get("planner_prefs"),
+                    "this_week": plan["this_week"],
+                    "next_session": plan.get("next_session"),
+                }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/block/approve")
+    def api_plan_block_approve(payload: PlanBlockApproveBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return approve_week_block(
+                    conn,
+                    review_date=payload.review_date,
+                    sessions=payload.sessions,
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/block/clear")
+    def api_plan_block_clear() -> dict[str, Any]:
+        with get_connection(app.state.db_path) as conn:
+            return clear_week_block(conn)
+
+    @app.post("/api/plan/block/replace")
+    def api_plan_block_replace(payload: PlanBlockReplaceBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return replace_block_session(
+                    conn,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                    session=payload.session,
+                    scope=payload.scope,
+                    as_backup=payload.as_backup,
+                )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/plan/block/use-backup")
+    def api_plan_block_use_backup(payload: PlanBlockBackupBody) -> dict[str, Any]:
+        try:
+            with get_connection(app.state.db_path) as conn:
+                return use_block_backup(
+                    conn,
+                    week_start=payload.week_start,
+                    day_slot=payload.day_slot,
+                )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -426,6 +762,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             weather_condition=payload.weather_condition,
             choke_used=payload.choke_used,
             notes=payload.notes,
+            plan_week_start=payload.plan_week_start,
+            plan_day_slot=payload.plan_day_slot,
+            plan_step_index=payload.plan_step_index,
+            plan_template_id=payload.plan_template_id,
             shots=[
                 ShotInput(
                     sequence_order=s.sequence_order,
@@ -439,19 +779,33 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 for s in payload.shots
             ],
         )
+        ammo_info: dict[str, Any] | None = None
         try:
             with get_connection(app.state.db_path) as conn:
                 rid = insert_round(conn, round_input)
+                # Linked home saves debit ammo as you go (Complete only charges remainder)
+                if payload.plan_week_start and payload.plan_day_slot is not None:
+                    ammo_info = debit_linked_round_ammo(
+                        conn,
+                        week_start=payload.plan_week_start,
+                        day_slot=int(payload.plan_day_slot),
+                        shot_count=len(payload.shots),
+                    )
         except IngestError as exc:
             raise HTTPException(400, str(exc)) from exc
         hits = sum(1 for s in payload.shots if s.is_hit)
-        return {
+        out: dict[str, Any] = {
             "round_id": rid,
             "hits": hits,
             "shots": len(payload.shots),
             "format": round_input.format,
             "event_type": round_input.event_type,
         }
+        if ammo_info is not None:
+            out["ammo_remaining"] = ammo_info.get("ammo_remaining")
+            out["ammo_debited"] = ammo_info.get("ammo_debited")
+            out["ammo_debited_now"] = ammo_info.get("debited_now")
+        return out
 
     @app.post("/api/loads")
     def api_add_load(payload: LoadBody) -> dict[str, Any]:

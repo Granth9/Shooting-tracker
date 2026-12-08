@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from skeet_tracker.analytics.diagnostics import compute_diagnostics
@@ -187,6 +187,20 @@ def save_day_note(conn: sqlite3.Connection, note_date: str, notes: str) -> dict[
     return {"note_date": note_date, "notes": text}
 
 
+def _workload_history(loads: list[sqlite3.Row], today: date) -> dict[str, Any]:
+    recent = [dict(row) for row in loads if date.fromisoformat(row["load_date"]) <= today]
+    last = max((date.fromisoformat(row["load_date"]) for row in recent), default=None)
+    end = min(last, today) if last else today
+    first = end - timedelta(days=27)
+    window = [row for row in recent if date.fromisoformat(row["load_date"]) >= first]
+    return {
+        "rows": window,
+        "last_logged": last.isoformat() if last else None,
+        "logged_days": len(window),
+        "sufficient": bool(last and today - last <= timedelta(days=1) and len(window) == 28),
+    }
+
+
 def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     rounds = fetch_rounds(conn)
     shots = _rows(fetch_all_shots(conn))
@@ -209,6 +223,15 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             "full_round_rate": None,
             "full_round_hits": 0,
             "full_round_shots": 0,
+            "full_round_rate_all": None,
+            "full_round_hits_all": 0,
+            "full_round_shots_all": 0,
+            "full_round_rate_last5": None,
+            "full_round_hits_last5": 0,
+            "full_round_shots_last5": 0,
+            "full_round_rate_last10": None,
+            "full_round_hits_last10": 0,
+            "full_round_shots_last10": 0,
             "competition_timeline": competition_timeline(conn),
             "volume": shot_volume([]),
             "day_notes": fetch_day_notes(conn),
@@ -226,8 +249,11 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
 
     combined_hits, combined_shots, combined = _rate(list(rounds))
     full_hits, full_shots, full_rate = _rate(comp)
-    # Keep `overall` as full rounds so older clients still mean practice/qual/final.
-    total_hits, total_shots, overall = full_hits, full_shots, full_rate
+    # Form % from recent full rounds only — early/lifetime rounds don't drag it down.
+    last5_hits, last5_shots, last5_rate = _rate(list(comp)[-5:])
+    last10_hits, last10_shots, last10_rate = _rate(list(comp)[-10:])
+    # Keep `overall` aligned with the headline full-round form (last 10).
+    total_hits, total_shots, overall = last10_hits, last10_shots, last10_rate
     drill_hits, drill_shots, drill_rate = _rate(drill_rounds)
 
     by_event: dict[str, dict[str, Any]] = {}
@@ -249,10 +275,11 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     comp_shots = [s for s in shots if s.get("event_type") != "drill"]
     diag = compute_diagnostics(comp_shots)
 
-    days, workloads = daily_workload_series(_rows(loads))
+    history = _workload_history(loads, date.today())
+    days, workloads = daily_workload_series(history["rows"])
     last_acwr = None
     last_p = None
-    if workloads:
+    if history["sufficient"]:
         last_acwr = acwr_series(workloads)[-1]
         last_p = banister_performance(workloads, BanisterParams())[-1]
     prs = compute_prs(rates, acwr=last_acwr, banister_p=last_p)
@@ -290,9 +317,18 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         "combined": combined,
         "combined_hits": combined_hits,
         "combined_shots": combined_shots,
-        "full_round_rate": full_rate,
-        "full_round_hits": full_hits,
-        "full_round_shots": full_shots,
+        "full_round_rate": last10_rate if last10_shots else full_rate,
+        "full_round_hits": last10_hits if last10_shots else full_hits,
+        "full_round_shots": last10_shots if last10_shots else full_shots,
+        "full_round_rate_all": full_rate,
+        "full_round_hits_all": full_hits,
+        "full_round_shots_all": full_shots,
+        "full_round_rate_last5": last5_rate,
+        "full_round_hits_last5": last5_hits,
+        "full_round_shots_last5": last5_shots,
+        "full_round_rate_last10": last10_rate,
+        "full_round_hits_last10": last10_hits,
+        "full_round_shots_last10": last10_shots,
         "full_rounds": full_rounds,
         "drill_rate": drill_rate,
         "drill_hits": drill_hits,
@@ -312,6 +348,11 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         },
         "readiness": {
             "prs": prs.prs,
+            "status": prs.status,
+            "status_label": prs.status_label,
+            "status_detail": prs.status_detail,
+            "form_signal": prs.form_signal,
+            "load_signal": prs.load_signal,
             "rfr": prs.rfr,
             "slope_form": prs.slope_form,
             "phi_taper": prs.phi_taper,
@@ -332,6 +373,87 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def competitions_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     return results_payload(conn)
+
+
+def _add_comparison_day(
+    periods: dict[str, Any], period: str, counts: dict[str, int]
+) -> None:
+    totals = periods.setdefault(period, {
+        "hits": 0, "attempts": 0, "days": 0, "busiest_day_attempts": 0,
+    })
+    totals["hits"] += counts["hits"]
+    totals["attempts"] += counts["attempts"]
+    totals["days"] += 1
+    totals["busiest_day_attempts"] = max(totals["busiest_day_attempts"], counts["attempts"])
+
+
+def station_comparison_payload(
+    conn: sqlite3.Connection, today: date | None = None, *, review_date: date | None = None,
+) -> dict[str, Any]:
+    """Compare logged outcomes in two equal calendar windows."""
+    today = today or date.today()
+    recent_start = review_date or (today - timedelta(days=27))
+    recent_end = recent_start + timedelta(days=27)
+    prior_end = recent_start - timedelta(days=1)
+    prior_start = prior_end - timedelta(days=27)
+    rows = conn.execute(
+        """
+        WITH observations AS (
+            SELECT s.station, s.is_hit, lower(s.target_house) AS house,
+                   CASE WHEN s.is_double THEN NULLIF(s.pair_position, 0) ELSE 0 END AS position,
+                   substr(r.timestamp, 1, 10) AS logged_day,
+                   CASE WHEN r.event_type = 'drill' THEN 'drills' ELSE 'rounds' END AS source
+            FROM shots AS s
+            JOIN rounds AS r USING (round_id)
+            WHERE s.station BETWEEN 1 AND 8
+              AND ((r.event_type = 'drill' AND r.format = 'drill')
+                OR (r.event_type IN ('practice', 'qualification') AND r.format = ?))
+        )
+        SELECT station, source, logged_day, house, position, SUM(is_hit) AS hits,
+               COUNT(*) AS attempts
+        FROM observations
+        WHERE logged_day BETWEEN ? AND ?
+        GROUP BY station, source, logged_day, house, position
+        ORDER BY station, logged_day, source, position, house
+        """,
+        (FORMAT_ISSF_25, prior_start.isoformat(), min(today, recent_end).isoformat()),
+    )
+    split = recent_start.isoformat()
+    stations: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        station, day, source = row["station"], row["logged_day"], row["source"]
+        entry = stations.setdefault(station, {
+            "station": station, "rounds": {}, "drills": {}, "daily": {}, "presentations": {},
+        })
+        day_entry = entry["daily"].setdefault(day, {"date": day})
+        day_counts = day_entry.setdefault(source, {"hits": 0, "attempts": 0})
+        counts = {"hits": row["hits"], "attempts": row["attempts"]}
+        day_counts["hits"] += counts["hits"]
+        day_counts["attempts"] += counts["attempts"]
+        house, position = row["house"], row["position"]
+        if house in ("high", "low") and position in (0, 1, 2):
+            presentation = entry["presentations"].setdefault((house, position), {
+                "house": house, "position": position, "rounds": {}, "drills": {},
+            })
+            period = "recent" if day >= split else "prior"
+            _add_comparison_day(presentation[source], period, counts)
+
+    for entry in stations.values():
+        entry["daily"] = list(entry["daily"].values())
+        for row in entry["daily"]:
+            period = "recent" if row["date"] >= split else "prior"
+            for source in ("rounds", "drills"):
+                if source in row:
+                    _add_comparison_day(entry[source], period, row[source])
+        presentations = entry["presentations"]
+        entry["presentations"] = [
+            presentations[key] for key in sorted(presentations, key=lambda key: (key[1], key[0]))
+        ]
+    return {
+        "recent": {"start": split, "end": recent_end.isoformat()},
+        "prior": {"start": prior_start.isoformat(), "end": prior_end.isoformat()},
+        "stations": list(stations.values()),
+    }
 
 
 def target_breakdown(shots: list[dict[str, Any]]) -> dict[str, Any]:
@@ -552,13 +674,14 @@ def doubles_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def readiness_payload(conn: sqlite3.Connection) -> dict[str, Any]:
+def readiness_payload(conn: sqlite3.Connection, *, today: date | None = None) -> dict[str, Any]:
     loads = fetch_training_loads(conn)
     rounds = fetch_rounds(conn)
     # PRS form from competition sessions
     comp = [r for r in rounds if r["event_type"] != "drill"]
-    rates = round_hit_rates(comp if comp else rounds)
-    days, workloads = daily_workload_series(_rows(loads))
+    rates = round_hit_rates(comp)
+    history = _workload_history(loads, today or date.today())
+    days, workloads = daily_workload_series(history["rows"]) if history["sufficient"] else ([], [])
     last_acwr = None
     last_p = None
     series: list[dict[str, Any]] = []
@@ -576,9 +699,19 @@ def readiness_payload(conn: sqlite3.Connection) -> dict[str, Any]:
                     "acwr": a,
                 }
             )
+    if not series:
+        series = [
+            {"date": row["load_date"], "workload": row["workload"], "banister_p": None, "acwr": None}
+            for row in history["rows"][-21:]
+        ]
     prs = compute_prs(rates, acwr=last_acwr, banister_p=last_p)
     return {
         "prs": prs.prs,
+        "status": prs.status,
+        "status_label": prs.status_label,
+        "status_detail": prs.status_detail,
+        "form_signal": prs.form_signal,
+        "load_signal": prs.load_signal,
         "rfr": prs.rfr,
         "slope_form": prs.slope_form,
         "phi_taper": prs.phi_taper,
@@ -588,5 +721,8 @@ def readiness_payload(conn: sqlite3.Connection) -> dict[str, Any]:
         "long_term_rate": prs.long_term_rate,
         "banister_p": prs.banister_p,
         "series": series,
-        "has_loads": bool(workloads),
+        "has_loads": bool(history["last_logged"]),
+        "workload_last_logged": history["last_logged"],
+        "workload_logged_days": history["logged_days"],
+        "workload_sufficient": history["sufficient"],
     }

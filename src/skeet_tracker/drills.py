@@ -340,6 +340,285 @@ def list_presets() -> list[dict[str, Any]]:
     return []
 
 
+# --- Middle Walk (8→4 corridor ladder) ---------------------------------
+# Physical walk from station 8 toward station 4 (~19.2 m, ~7 stops).
+# Stops 1–4: 2 singles each (log as St8). Stops 5–7: doubles (log as St4).
+# Cue: one continuous swing — footwork changes, the move does not.
+
+MIDDLE_WALK_HIGH_BLOCKS: list[dict[str, Any]] = [
+    {"station": 8, "kind": "high_single", "reps": 2},  # stop 1 · on 8
+    {"station": 8, "kind": "high_single", "reps": 2},  # stop 2
+    {"station": 8, "kind": "high_single", "reps": 2},  # stop 3
+    {"station": 8, "kind": "high_single", "reps": 2},  # stop 4 · mid · last singles
+    {"station": 4, "kind": "high_pair", "reps": 3},  # stop 5 · switch to doubles
+    {"station": 4, "kind": "high_pair", "reps": 3},  # stop 6
+    {"station": 4, "kind": "high_pair", "reps": 4},  # stop 7 · on / just short of 4
+]
+
+MIDDLE_WALK_LOW_BLOCKS: list[dict[str, Any]] = [
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 4, "kind": "low_pair", "reps": 3},
+    {"station": 4, "kind": "low_pair", "reps": 3},
+    {"station": 4, "kind": "low_pair", "reps": 4},
+]
+
+MIDDLE_WALK_DESC = (
+    "Walk 8→4 (~7 stops, ~2.5–3 m each). "
+    "Stops 1–4: 2 singles. Stops 5–7: doubles (3·3·4). "
+    "One continuous swing into station-4 pairs. "
+    "Corridor singles log as St8; near/on-4 doubles as St4."
+)
+
+BUILTIN_MIDDLE_WALK = (
+    {
+        "template_id": "builtin-middle-walk",
+        "name": "Middle Walk",
+        "description": MIDDLE_WALK_DESC + " High house first, then low.",
+        "blocks": MIDDLE_WALK_HIGH_BLOCKS + MIDDLE_WALK_LOW_BLOCKS,
+    },
+    {
+        "template_id": "builtin-middle-walk-high",
+        "name": "Middle Walk · High",
+        "description": MIDDLE_WALK_DESC + " High house only (~28).",
+        "blocks": MIDDLE_WALK_HIGH_BLOCKS,
+    },
+    {
+        "template_id": "builtin-middle-walk-low",
+        "name": "Middle Walk · Low",
+        "description": MIDDLE_WALK_DESC + " Low house only (~28).",
+        "blocks": MIDDLE_WALK_LOW_BLOCKS,
+    },
+)
+
+# --- Second half (mirror of First half, low side 7→6→5→4) -------------
+# Progressive build like First half; St7 is pair-only (no ISSF single).
+SECOND_HALF_BLOCKS: list[dict[str, Any]] = [
+    # seed
+    {"station": 7, "kind": "low_pair", "reps": 2},
+    {"station": 6, "kind": "low_single", "reps": 2},
+    # pass — add 6 pair + 5 single
+    {"station": 7, "kind": "low_pair", "reps": 1},
+    {"station": 6, "kind": "low_single", "reps": 1},
+    {"station": 6, "kind": "low_pair", "reps": 1},
+    {"station": 5, "kind": "low_single", "reps": 1},
+    # pass — add 5 pair + 4 single
+    {"station": 7, "kind": "low_pair", "reps": 1},
+    {"station": 6, "kind": "low_single", "reps": 1},
+    {"station": 6, "kind": "low_pair", "reps": 1},
+    {"station": 5, "kind": "low_single", "reps": 1},
+    {"station": 5, "kind": "low_pair", "reps": 1},
+    {"station": 4, "kind": "low_single", "reps": 1},
+    # pass — add 4 pair (+ high pair to close both ways)
+    {"station": 7, "kind": "low_pair", "reps": 1},
+    {"station": 6, "kind": "low_single", "reps": 1},
+    {"station": 6, "kind": "low_pair", "reps": 1},
+    {"station": 5, "kind": "low_single", "reps": 1},
+    {"station": 5, "kind": "low_pair", "reps": 1},
+    {"station": 4, "kind": "low_single", "reps": 1},
+    {"station": 4, "kind": "low_pair", "reps": 1},
+    {"station": 4, "kind": "high_pair", "reps": 1},
+]
+
+# --- Reverse · Double (Reverse round order, 2× like Double round) ------
+REVERSE_DOUBLE_BLOCKS: list[dict[str, Any]] = [
+    {"station": 8, "kind": "high_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 4, "kind": "high_pair", "reps": 2},
+    {"station": 4, "kind": "low_pair", "reps": 2},
+    {"station": 7, "kind": "low_pair", "reps": 2},
+    {"station": 6, "kind": "low_single", "reps": 2},
+    {"station": 6, "kind": "low_pair", "reps": 2},
+    {"station": 5, "kind": "low_single", "reps": 2},
+    {"station": 5, "kind": "low_pair", "reps": 2},
+    {"station": 4, "kind": "high_single", "reps": 2},
+    {"station": 4, "kind": "low_single", "reps": 2},
+    {"station": 3, "kind": "high_single", "reps": 2},
+    {"station": 3, "kind": "high_pair", "reps": 2},
+    {"station": 2, "kind": "high_single", "reps": 2},
+    {"station": 2, "kind": "high_pair", "reps": 2},
+    {"station": 1, "kind": "high_single", "reps": 2},
+    {"station": 1, "kind": "high_pair", "reps": 2},
+]
+
+# --- 4 House · Pairs ---------------------------------------------------
+FOUR_HOUSE_PAIRS_BLOCKS: list[dict[str, Any]] = [
+    {"station": 4, "kind": "high_pair", "reps": 6},
+    {"station": 4, "kind": "low_pair", "reps": 6},
+]
+
+# --- 345 · Out and back ------------------------------------------------
+# Out: 3→4→5 at 2× (your 3-5 shape, no final 4 climax).
+# Back: 5→4→3 pairs only at 1×.
+THREE_FOUR_FIVE_OUT_BACK_BLOCKS: list[dict[str, Any]] = [
+    # out
+    {"station": 3, "kind": "high_single", "reps": 2},
+    {"station": 3, "kind": "high_pair", "reps": 2},
+    {"station": 3, "kind": "low_pair", "reps": 2},
+    {"station": 4, "kind": "high_single", "reps": 2},
+    {"station": 4, "kind": "low_single", "reps": 2},
+    {"station": 5, "kind": "low_single", "reps": 2},
+    {"station": 5, "kind": "low_pair", "reps": 2},
+    {"station": 5, "kind": "high_pair", "reps": 2},
+    # back · pairs only
+    {"station": 5, "kind": "low_pair", "reps": 1},
+    {"station": 5, "kind": "high_pair", "reps": 1},
+    {"station": 4, "kind": "high_pair", "reps": 1},
+    {"station": 4, "kind": "low_pair", "reps": 1},
+    {"station": 3, "kind": "high_pair", "reps": 1},
+    {"station": 3, "kind": "low_pair", "reps": 1},
+]
+
+BUILTIN_APPROVED_DRILLS = (
+    {
+        "template_id": "builtin-second-half",
+        "name": "Second half",
+        "description": (
+            "Mirror of First half on the low side: progressive 7→6→5→4, "
+            "revisit earlier stations as you add the next. St7 is pair-only. "
+            "Closes with both pair directions on 4 (~34)."
+        ),
+        "blocks": SECOND_HALF_BLOCKS,
+    },
+    {
+        "template_id": "builtin-reverse-double",
+        "name": "Reverse · Double",
+        "description": (
+            "Reverse round station order at Double-round dose (2× each). "
+            "Hard day, opposite flow (~50)."
+        ),
+        "blocks": REVERSE_DOUBLE_BLOCKS,
+    },
+    {
+        "template_id": "builtin-4-house-pairs",
+        "name": "4 House · Pairs",
+        "description": (
+            "Station 4 only: 6 high pairs + 6 low pairs. "
+            "No singles — pure 4-pair volume (~24)."
+        ),
+        "blocks": FOUR_HOUSE_PAIRS_BLOCKS,
+    },
+    {
+        "template_id": "builtin-345-out-back",
+        "name": "345 · Out and back",
+        "description": (
+            "Out 3→4→5 at 2× (singles + both pair directions, your 3-5 shape). "
+            "Back 5→4→3 pairs only at 1× (~36)."
+        ),
+        "blocks": THREE_FOUR_FIVE_OUT_BACK_BLOCKS,
+    },
+)
+
+BUILTIN_TEMPLATES = BUILTIN_MIDDLE_WALK + BUILTIN_APPROVED_DRILLS
+
+
+def ensure_builtin_templates(conn: sqlite3.Connection) -> list[str]:
+    """Upsert built-in drills (idempotent). Returns template ids touched."""
+    touched: list[str] = []
+    for spec in BUILTIN_TEMPLATES:
+        save_template(
+            conn,
+            name=spec["name"],
+            blocks=spec["blocks"],
+            description=spec["description"],
+            template_id=spec["template_id"],
+        )
+        touched.append(spec["template_id"])
+    return touched
+
+
+def build_payload(station: int, target_count: int, pattern: str) -> dict[str, Any]:
+    slots = build_station_drill(station, target_count, pattern)
+    # re-index after truncate
+    slots = tuple(
+        SequenceSlot(
+            sequence_order=i,
+            station=s.station,
+            target_house=s.target_house,
+            is_double=s.is_double,
+            pair_position=s.pair_position,
+        )
+        for i, s in enumerate(slots, start=1)
+    )
+    return {
+        "station": station,
+        "pattern": pattern,
+        "target_count": len(slots),
+        "name": f"Station {station} · {len(slots)} targets",
+        "description": f"{pattern} on station {station} ({len(slots)} targets).",
+        "slots": [_slot_dict(s) for s in slots],
+    }
+
+
+MIDDLE_WALK_72_HIGH_BLOCKS: list[dict[str, Any]] = [
+    {"station": 8, "kind": "high_single", "reps": 2},
+    {"station": 8, "kind": "high_single", "reps": 2},
+    {"station": 8, "kind": "high_single", "reps": 2},
+    {"station": 8, "kind": "high_single", "reps": 2},
+    {"station": 4, "kind": "high_pair", "reps": 4},
+    {"station": 4, "kind": "high_pair", "reps": 4},
+    {"station": 4, "kind": "high_pair", "reps": 6},
+]
+
+MIDDLE_WALK_72_LOW_BLOCKS: list[dict[str, Any]] = [
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 8, "kind": "low_single", "reps": 2},
+    {"station": 4, "kind": "low_pair", "reps": 4},
+    {"station": 4, "kind": "low_pair", "reps": 4},
+    {"station": 4, "kind": "low_pair", "reps": 6},
+]
+
+MIDDLE_WALK_72_DESC = (
+    "Walk 8→4 (~7 stops, ~2.5–3 m each). "
+    "Stops 1–4: 2 singles. Stops 5–7: doubles (4·4·6). "
+    "One continuous swing into station-4 pairs. "
+    "Corridor singles log as St8; near/on-4 doubles as St4."
+)
+
+BUILTIN_MIDDLE_WALK_72 = (
+    {
+        "template_id": "builtin-middle-walk-72",
+        "name": "Middle Walk · 72",
+        "description": MIDDLE_WALK_DESC + " Extended full dose: 36 high + 36 low (~72).",
+        "blocks": MIDDLE_WALK_72_HIGH_BLOCKS + MIDDLE_WALK_72_LOW_BLOCKS,
+    },
+    {
+        "template_id": "builtin-middle-walk-72-high",
+        "name": "Middle Walk · High (72 targets)",
+        "description": MIDDLE_WALK_72_DESC + " High house only (~36).",
+        "blocks": MIDDLE_WALK_72_HIGH_BLOCKS,
+    },
+    {
+        "template_id": "builtin-middle-walk-72-low",
+        "name": "Middle Walk · Low (72 targets)",
+        "description": MIDDLE_WALK_72_DESC + " Low house only (~36).",
+        "blocks": MIDDLE_WALK_72_LOW_BLOCKS,
+    },
+)
+
+# Merge both Middle Walk sets (older API still uses just "builtin-middle-walk")
+BUILTIN_TEMPLATES = BUILTIN_MIDDLE_WALK + BUILTIN_APPROVED_DRILLS + BUILTIN_MIDDLE_WALK_72
+
+
+def ensure_builtin_templates(conn: sqlite3.Connection) -> list[str]:
+    """Upsert built-in drills (idempotent). Returns template ids touched."""
+    touched: list[str] = []
+    for spec in BUILTIN_TEMPLATES:
+        save_template(
+            conn,
+            name=spec["name"],
+            blocks=spec["blocks"],
+            description=spec["description"],
+            template_id=spec["template_id"],
+        )
+        touched.append(spec["template_id"])
+    return touched
+
+
 def build_payload(station: int, target_count: int, pattern: str) -> dict[str, Any]:
     slots = build_station_drill(station, target_count, pattern)
     # re-index after truncate

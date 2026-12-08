@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=73" />
 </head>
 <body>
   <div class="atmosphere" aria-hidden="true"></div>
@@ -82,14 +82,14 @@
             <p class="metric-hint" id="m-combined-hint">Rounds and drills</p>
           </article>
           <article class="metric">
-            <p class="metric-label">Full rounds</p>
+            <p class="metric-label">Full rounds · last 10</p>
             <p class="metric-value" id="m-overall">—</p>
             <p class="metric-hint" id="m-overall-hint">Practice, qualification, final</p>
           </article>
           <article class="metric">
-            <p class="metric-label">Full-round form</p>
+            <p class="metric-label">Full rounds · last 5</p>
             <p class="metric-value" id="m-recent">—</p>
-            <p class="metric-hint">Last 5 full rounds</p>
+            <p class="metric-hint" id="m-recent-hint">Most recent full rounds</p>
           </article>
         </div>
 
@@ -130,7 +130,7 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Plan</h1>
-          <p class="lede">Periodized plan — low → mid → high, heavy day on weekends, exact shot counts, your drills mixed in. Frequency ramps toward the meet, then tapers.</p>
+          <p class="lede">Next session from your week queue — approve a block once, then Start and Complete.</p>
         </div>
       </div>
       <div id="plan-body"></div>
@@ -191,7 +191,7 @@
           </label>
           <label class="span-2">
             <span>Day note</span>
-            <input type="text" id="f-notes" placeholder="One note for the whole day — every round and drill" />
+            <input type="text" id="f-notes" placeholder="Sleep hours, fatigue (1–5), travel or unusual stress" />
           </label>
         </div>
 
@@ -246,19 +246,20 @@
                   <span>Name</span>
                   <input type="text" id="f-drill-name" placeholder="e.g. Stations 1·2·6·7·8" />
                 </label>
-                <button type="button" class="btn btn-ghost" id="btn-save-template">Save drill</button>
+                <button type="button" class="btn btn-ghost" id="btn-save-template">Save template</button>
+                <button type="button" class="btn btn-ghost" id="btn-add-drill-to-plan">Add to next plan day</button>
                 <button type="button" class="btn btn-ghost" id="btn-delete-template" hidden>Delete</button>
               </div>
               <label class="clean-toggle">
-                <input type="checkbox" id="f-clean-run" checked />
+                <input type="checkbox" id="f-clean-run" />
                 <span>Clean run — miss restarts from the first target</span>
               </label>
-              <label class="clean-streak" id="clean-streak-wrap">
+              <label class="clean-streak" id="clean-streak-wrap" hidden>
                 <span>Clean runs needed in a row</span>
                 <select id="f-clean-needed">
-                  <option value="1" selected>1 — once through</option>
+                  <option value="1">1 — once through</option>
                   <option value="2">2 in a row</option>
-                  <option value="3">3 in a row</option>
+                  <option value="3" selected>3 in a row</option>
                   <option value="4">4 in a row</option>
                   <option value="5">5 in a row</option>
                 </select>
@@ -302,7 +303,7 @@
           <button type="button" class="btn btn-primary" id="btn-start-drill">Start scoring</button>
         </div>
         <div class="form-actions" id="drill-save-actions" hidden>
-          <button type="submit" class="btn btn-primary" id="btn-save-drill" disabled>Save drill</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-drill" disabled>Save result</button>
         </div>
       </form>
     </section>
@@ -331,7 +332,7 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Readiness</h1>
-          <p class="lede">Banister load, ACWR, and peak readiness (competition form).</p>
+          <p class="lede">Peak shape from your form vs baseline and training load — not a /100 grade.</p>
         </div>
       </div>
       <div id="readiness-body"></div>
@@ -361,6 +362,6 @@
     <p>Local SQLite · Qual 25 · Final 36 (ISSF 2026) · Drills · <kbd>skeet ui</kbd></p>
   </footer>
 
-  <script src="/static/app.js?v=31" type="module"></script>
+  <script src="/static/app.js?v=78" type="module"></script>
 </body>
 </html>

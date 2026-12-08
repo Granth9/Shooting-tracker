@@ -56,6 +56,10 @@ class RoundInput:
     choke_used: Optional[str] = None
     notes: Optional[str] = None
     timestamp: Optional[datetime] = None
+    plan_week_start: Optional[str] = None
+    plan_day_slot: Optional[int] = None
+    plan_step_index: Optional[int] = None
+    plan_template_id: Optional[str] = None
 
 
 @dataclass(slots=True)
