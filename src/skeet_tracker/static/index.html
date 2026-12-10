@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=73" />
+  <link rel="stylesheet" href="/static/styles.css?v=76" />
   <link rel="stylesheet" href="/static/video-review.css?v=25" />
 </head>
 <body>
@@ -114,7 +114,7 @@
             <p class="panel-note" id="drill-note"></p>
           </section>
           <section class="panel">
-            <h2 class="panel-title">Diagnostics</h2>
+            <h2 class="panel-title">Where you lose targets</h2>
             <ul class="diag-list" id="diag-list"></ul>
           </section>
         </div>
@@ -286,6 +286,14 @@
               <button type="button" class="btn-score btn-hit" id="btn-score-hit">Hit</button>
               <button type="button" class="btn-score btn-miss" id="btn-score-miss">Miss</button>
             </div>
+            <div class="miss-dir" id="miss-dir" hidden role="group" aria-label="Which way did you miss?">
+              <span class="miss-dir-label">Which way? <small>optional</small></span>
+              <button type="button" class="miss-dir-btn" data-dir="behind">Behind</button>
+              <button type="button" class="miss-dir-btn" data-dir="ahead">Ahead</button>
+              <button type="button" class="miss-dir-btn" data-dir="above">Over</button>
+              <button type="button" class="miss-dir-btn" data-dir="below">Under</button>
+              <button type="button" class="miss-dir-btn" data-dir="unknown">Not sure</button>
+            </div>
             <div class="scorer-tools">
               <button type="button" class="btn btn-ghost" id="btn-score-undo">Undo</button>
               <button type="button" class="btn btn-ghost" id="btn-score-restart">Restart attempt</button>
@@ -336,25 +344,25 @@
       <div class="hero-strip">
         <div>
           <h1 class="page-title">Readiness</h1>
-          <p class="lede">Peak shape from your form vs baseline and training load — not a /100 grade.</p>
+          <p class="lede">Your form, your training load, and how you feel today — judged against your own normal.</p>
         </div>
       </div>
       <div id="readiness-body"></div>
 
       <section class="panel load-panel">
-        <h2 class="panel-title">Add training load</h2>
+        <h2 class="panel-title">Add shooting that wasn't logged shot by shot</h2>
         <form id="load-form" class="load-form">
           <label>
             <span>Date</span>
             <input type="date" id="load-date" required />
           </label>
           <label>
-            <span>Workload (shots)</span>
+            <span>Shells</span>
             <input type="number" id="load-workload" min="0" step="1" required placeholder="75" />
           </label>
           <label>
             <span>Notes</span>
-            <input type="text" id="load-notes" placeholder="Optional" />
+            <input type="text" id="load-notes" placeholder="e.g. lesson day" />
           </label>
           <button type="submit" class="btn btn-primary">Save load</button>
         </form>
@@ -367,6 +375,6 @@
   </footer>
 
   <script type="importmap">{"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}</script>
-  <script src="/static/app.js?v=88" type="module"></script>
+  <script src="/static/app.js?v=93" type="module"></script>
 </body>
 </html>

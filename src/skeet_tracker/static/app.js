@@ -463,6 +463,7 @@ async function savePlanSessionDraft(card, session, { completed } = {}) {
   };
   if (session) body.session = session;
   if (completed !== undefined) body.completed = completed;
+  if ($(".plan-review-input", card)) body.review = readReviewFields(card);
   const rpeVal = rpeEl?.value ? Number(rpeEl.value) : null;
   if (rpeVal >= 1 && rpeVal <= 10) body.rpe = rpeVal;
   return api("/api/plan/session", {
@@ -578,9 +579,61 @@ function renderMeetSnapshot(data) {
   }
   return `<section class="panel plan-meet-snap" aria-label="Pre-match form photo">
     <h2 class="panel-title">Form photo · ${escapeText(snap.label || "match")}</h2>
-    <p class="panel-note muted">${escapeText(snap.note || "Locked before stranger match.")}</p>
+    <p class="panel-note muted">${escapeText(snap.note || "Locked before the match.")}</p>
     <ul class="watch-list">${softRows(snap.soft)}</ul>
   </section>`;
+}
+
+const REVIEW_QUESTIONS = [
+  ["worked", "What worked?", "e.g. hold point on 4 felt right"],
+  ["cost", "What cost targets?", "e.g. rushed the 2nd bird on 5 reverse"],
+  ["next_time", "One thing next time", "e.g. see the 2nd bird before moving"],
+];
+
+function renderReviewFields(review = {}) {
+  return `<fieldset class="plan-review" aria-label="Session review">
+    <legend>Session review</legend>
+    ${REVIEW_QUESTIONS.map(
+      ([key, label, ph]) => `<label class="plan-review-q">
+        <span>${label}</span>
+        <input type="text" class="plan-review-input" data-review-key="${key}" maxlength="280"
+          placeholder="${escapeText(ph)}" value="${escapeText(review?.[key] || "")}">
+      </label>`
+    ).join("")}
+  </fieldset>`;
+}
+
+function readReviewFields(card) {
+  const out = {};
+  $$(".plan-review-input", card).forEach((el) => {
+    out[el.dataset.reviewKey] = el.value.trim();
+  });
+  return out;
+}
+
+function renderCarryOver(carry) {
+  if (!carry?.text) return "";
+  return `<p class="plan-carry-over" role="note">
+    <span>Last time you said</span> ${escapeText(carry.text)}
+  </p>`;
+}
+
+function renderRecentReviews(reviews) {
+  if (!reviews?.length) return "";
+  const rows = reviews
+    .map(
+      (r) => `<li>
+        <span class="plan-review-date">${escapeText(r.date || "")}</span>
+        ${r.worked ? `<p><strong>Worked:</strong> ${escapeText(r.worked)}</p>` : ""}
+        ${r.cost ? `<p><strong>Cost targets:</strong> ${escapeText(r.cost)}</p>` : ""}
+        ${r.next_time ? `<p><strong>Next time:</strong> ${escapeText(r.next_time)}</p>` : ""}
+      </li>`
+    )
+    .join("");
+  return `<details class="plan-fold plan-reviews-fold">
+    <summary>Your session reviews (${reviews.length})</summary>
+    <ul class="plan-review-list">${rows}</ul>
+  </details>`;
 }
 
 function renderNextSessionCard(data) {
@@ -666,6 +719,7 @@ function renderNextSessionCard(data) {
         }
         ${evidenceBlock(nxt.evidence)}
         ${coachLine}
+        ${renderCarryOver(data?.carry_over)}
         ${renderPlanChanges(nextDay, nextWeek)}
       </div>
       <div class="plan-next-meta">
@@ -843,8 +897,9 @@ function renderWeekPanel(week, key, { preview = false, offRangeOpen = false } = 
             isPreview
               ? ""
               : `<footer class="plan-day-wrap">
+            ${day.is_lesson || day.day_type === "coach" ? "" : renderReviewFields(day.review)}
             <label class="plan-session-note">
-              <span>Notes</span>
+              <span>${day.is_lesson || day.day_type === "coach" ? "Notes" : "Other notes"}</span>
               <textarea class="plan-session-notes" rows="2" placeholder="${day.is_lesson || day.day_type === "coach" ? "Shells · themes worked · coach takeaways" : "Feel / what stuck"}">${escapeText(day.session_notes || "")}</textarea>
             </label>
             <label class="plan-session-rpe-wrap" title="${escapeText(window.__planRpeHelp || "Session RPE 1–10")}">
@@ -1243,6 +1298,7 @@ async function loadPlan() {
     ${renderMeetSnapshot(data)}
     ${renderNextSessionCard(data)}
     ${renderWeeklyRecap(data.weekly_recap, recapWasOpen)}
+    ${renderRecentReviews(data.recent_reviews)}
     ${renderWeekPanel(data.this_week, "this_week", {
       offRangeOpen: openOffRangeWeeks.has(data.this_week?.week_start),
     })}
@@ -1503,6 +1559,26 @@ async function loadPlan() {
       pendingPlanTemplateId = "";
       markPlanReturn();
       showView("log", "final");
+    });
+  });
+
+  $$(".plan-review-input", root).forEach((el) => {
+    el.addEventListener("change", async () => {
+      const card = el.closest(".plan-day");
+      if (!card) return;
+      try {
+        await api("/api/plan/session", {
+          method: "POST",
+          body: JSON.stringify({
+            week_start: card.dataset.weekStart,
+            day_slot: Number(card.dataset.daySlot),
+            review: readReviewFields(card),
+          }),
+        });
+        showToast("Review saved");
+      } catch (err) {
+        showToast(err.message || "Could not save review", true);
+      }
     });
   });
 
@@ -2396,6 +2472,34 @@ function renderCompTimeline(el, points, opts = {}) {
     </div>`;
 }
 
+function renderContrasts(rows) {
+  if (!rows.length) return `<li class="contrast-need">Log full rounds to compare.</li>`;
+  return rows
+    .map((c) => {
+      if (!c.ready) {
+        return `<li class="contrast contrast-need">
+          <strong>${escapeText(c.label)}</strong>
+          <p>${escapeText(c.need || "")}</p>
+        </li>`;
+      }
+      const diff = Number(c.diff || 0);
+      const tone = diff <= -0.5 ? "is-loss" : diff >= 0.5 ? "is-gain" : "is-even";
+      const sign = diff > 0 ? "+" : "";
+      return `<li class="contrast ${tone}">
+        <div class="contrast-head">
+          <strong>${escapeText(c.label)}</strong>
+          <span class="contrast-diff">${sign}${diff.toFixed(1)} <small>per 25</small></span>
+        </div>
+        <div class="contrast-vals">
+          <span>${escapeText(c.a_label)} <b>${Number(c.a).toFixed(1)}</b></span>
+          <span>${escapeText(c.b_label)} <b>${Number(c.b).toFixed(1)}</b></span>
+        </div>
+        <p>${escapeText(c.takeaway || "")}</p>
+      </li>`;
+    })
+    .join("");
+}
+
 async function loadOverview() {
   const data = await api("/api/dashboard");
   const empty = $("#overview-empty");
@@ -2480,17 +2584,7 @@ async function loadOverview() {
     note.textContent = "";
   }
 
-  const d = data.diagnostics || {};
-  const diagRows = [
-    ["Δ pressure (practice − qual)", d.delta_p],
-    ["Δ fatigue (early − late)", d.delta_fatigue],
-    ["Δ wind (calm − windy)", d.delta_wind],
-  ].filter(([, val]) => val != null);
-  $("#diag-list").innerHTML = diagRows.length
-    ? diagRows
-        .map(([label, val]) => `<li><span>${label}</span><span class="val">${fmt(val, 3)}</span></li>`)
-        .join("")
-    : `<li><span>Not enough contrast yet</span><span class="val">—</span></li>`;
+  $("#diag-list").innerHTML = renderContrasts(data.contrasts || []);
 
   renderCompTimeline($("#comp-timeline"), timeline);
   renderSessionLog(data.recent_rounds || [], data.day_notes || {});
@@ -2844,6 +2938,9 @@ let cleanStreak = 0; // completed clean passes in a row
 /** Every shell fired across clean-run attempts (including failed laps). */
 let cleanFiredLog = [];
 const shotState = new Map();
+// Miss direction (optional, one tap after a miss): sequence_order → direction
+const missDir = new Map();
+let lastMiss = null; // { order } in normal mode, { shot } in clean-run mode
 
 const MODE_COPY = {
   round: "Official ISSF 25-target sequence. Tap green = hit, slate = miss.",
@@ -3292,7 +3389,7 @@ function _slotToShot(slot, is_hit) {
   return {
     sequence_order: slot.sequence_order,
     is_hit: !!is_hit,
-    miss_direction: is_hit ? null : "unknown",
+    miss_direction: is_hit ? null : missDir.get(slot.sequence_order) || "unknown",
     station: slot.station,
     target_house: slot.target_house,
     is_double: slot.is_double,
@@ -3317,16 +3414,24 @@ function scoreCurrent(isHit) {
   if (cleanRunMode && cleanStreak >= cleanNeeded) return;
   if (!cleanRunMode && drillCursor >= activeSlots.length) return;
 
+  hideMissDir();
   if (!isHit && cleanRunMode) {
     const missSlot = activeSlots[drillCursor];
+    missDir.delete(missSlot.sequence_order);
     _flushCleanAttempt(missSlot);
+    lastMiss = { shot: cleanFiredLog[cleanFiredLog.length - 1] };
     showToast(`Miss — streak reset · back to Station ${activeSlots[0].station}`);
     restartAttempt(true);
+    showMissDir();
     return;
   }
 
   const order = activeSlots[drillCursor].sequence_order;
   shotState.set(order, isHit);
+  if (!isHit) {
+    missDir.delete(order);
+    lastMiss = { order };
+  }
   drillCursor += 1;
 
   if (drillCursor >= activeSlots.length) {
@@ -3364,7 +3469,39 @@ function undoScore() {
 
 $("#btn-start-drill")?.addEventListener("click", () => startDrillScoring());
 $("#btn-score-hit")?.addEventListener("click", () => scoreCurrent(true));
-$("#btn-score-miss")?.addEventListener("click", () => scoreCurrent(false));
+$("#btn-score-miss")?.addEventListener("click", () => {
+  scoreCurrent(false);
+  if (!cleanRunMode && lastMiss?.order != null) showMissDir();
+});
+
+function showMissDir(anchor) {
+  const row = $("#miss-dir");
+  if (!row) return;
+  // Drill scorer: under Hit/Miss. Round/final board: under the station just tapped.
+  const target = anchor || $(".scorer-actions");
+  if (target && target.nextElementSibling !== row) target.after(row);
+  row.hidden = false;
+  $$(".miss-dir-btn", row).forEach((b) => b.classList.remove("is-on"));
+}
+
+function hideMissDir() {
+  const row = $("#miss-dir");
+  if (row) row.hidden = true;
+}
+
+$$("#miss-dir .miss-dir-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const dir = btn.dataset.dir;
+    if (!lastMiss) return;
+    if (lastMiss.shot) {
+      lastMiss.shot.miss_direction = dir;
+    } else if (lastMiss.order != null) {
+      missDir.set(lastMiss.order, dir);
+    }
+    $$("#miss-dir .miss-dir-btn").forEach((b) => b.classList.toggle("is-on", b === btn));
+    setTimeout(hideMissDir, 350);
+  });
+});
 $("#btn-score-undo")?.addEventListener("click", () => undoScore());
 $("#btn-score-restart")?.addEventListener("click", () => {
   if (!drillScoring) return;
@@ -3409,6 +3546,13 @@ async function loadFinalBoard(n) {
 
 function renderShotBoard(slots, { groupByStation = false, groupByStage = false } = {}) {
   const board = $("#shot-board");
+  const missRow = $("#miss-dir");
+  if (missRow && board.contains(missRow)) {
+    missRow.hidden = true;
+    $(".scorer-actions")?.after(missRow); // park it before the board is rebuilt
+  }
+  missDir.clear();
+  lastMiss = null;
   board.innerHTML = "";
   shotState.clear();
 
@@ -3482,6 +3626,13 @@ function toggleShot(btn, order) {
   shotState.set(order, next);
   btn.classList.toggle("is-hit", next);
   btn.classList.toggle("is-miss", !next);
+  missDir.delete(order);
+  if (next) {
+    if (lastMiss?.order === order) hideMissDir();
+  } else {
+    lastMiss = { order };
+    showMissDir(btn.closest(".station-block") || btn);
+  }
   updateLiveScore();
 }
 
@@ -3606,7 +3757,7 @@ $("#round-form")?.addEventListener("submit", async (e) => {
         const base = {
           sequence_order,
           is_hit,
-          miss_direction: is_hit ? null : "unknown",
+          miss_direction: is_hit ? null : missDir.get(sequence_order) || "unknown",
         };
         if (format === "drill" && slot) {
           return {
@@ -3877,38 +4028,100 @@ async function loadDoubles() {
 }
 
 /* ---------- Readiness ---------- */
+const CHECKIN_FIELDS = [
+  ["sleep_quality", "Sleep quality", "Poor", "Great"],
+  ["energy", "Energy", "Flat", "Full"],
+  ["stress", "Stress", "High", "Calm"],
+  ["soreness", "Body", "Sore", "Fresh"],
+];
+
+function renderCheckinCard(w) {
+  const t = w?.today || {};
+  const today = new Date().toISOString().slice(0, 10);
+  const scale = ([key, label, lo, hi]) => `<div class="checkin-scale" role="radiogroup" aria-label="${label}">
+      <span class="checkin-label">${label}</span>
+      <div class="checkin-buttons">
+        ${[1, 2, 3, 4, 5]
+          .map(
+            (n) => `<button type="button" class="checkin-btn${Number(t[key]) === n ? " is-on" : ""}"
+              data-key="${key}" data-val="${n}" role="radio" aria-checked="${Number(t[key]) === n}">${n}</button>`
+          )
+          .join("")}
+      </div>
+      <span class="checkin-ends"><span>${lo}</span><span>${hi}</span></span>
+    </div>`;
+  const statusLine = {
+    below: "Below your normal today",
+    watch: `Watch: ${(w.flags || []).join(", ")}`,
+    normal: "In your normal range",
+    none: "Not done today",
+  }[w?.status || "none"];
+  return `<section class="panel checkin-card is-${escapeText(w?.status || "none")}" data-date="${today}">
+    <div class="checkin-head">
+      <h2 class="panel-title">Today's check-in <small>· 30 seconds</small></h2>
+      <span class="checkin-status">${escapeText(statusLine || "")}</span>
+    </div>
+    <label class="checkin-sleep">
+      <span>Sleep last night (hours)</span>
+      <input type="number" id="checkin-sleep" min="0" max="16" step="0.5" value="${t.sleep_hours ?? ""}" placeholder="7.5">
+    </label>
+    <div class="checkin-grid">${CHECKIN_FIELDS.map(scale).join("")}</div>
+    <p class="panel-note muted">Saves when you tap. Rated against your own normal${
+      w?.normal_days ? ` (${w.normal_days} earlier check-ins)` : ""
+    } — short self-ratings track training response better than most gadgets.</p>
+  </section>`;
+}
+
+function renderLoadChart(series) {
+  if (!series?.length) return `<p class="muted">No shooting logged yet.</p>`;
+  const max = Math.max(...series.map((s) => s.workload), 1);
+  const bars = series
+    .map((s) => {
+      const d = new Date(s.date + "T12:00:00");
+      const label = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      const h = s.workload ? Math.max(6, (s.workload / max) * 100) : 0;
+      return `<span class="load-bar${s.workload ? "" : " is-rest"}" style="height:${h}%" title="${label}: ${Math.round(s.workload)} shells"></span>`;
+    })
+    .join("");
+  const first = new Date(series[0].date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const last = new Date(series.at(-1).date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `<div class="load-chart" role="img" aria-label="Shells per day, last 28 days">${bars}</div>
+    <div class="load-axis"><span>${first}</span><span>Shells per day · last 28 days</span><span>${last}</span></div>`;
+}
+
+function renderSleepLink(link) {
+  if (!link) return "";
+  if (link.short_rate == null) {
+    return `<p class="panel-note muted">Sleep vs your shooting: needs ${link.needed} shooting days each with under 7h and 7h+ sleep logged (now ${link.short_days} and ${link.normal_days}).</p>`;
+  }
+  return `<p class="panel-note">Your hit rate after under 7h sleep: <b>${pct(link.short_rate)}</b> (${link.short_days} days) vs 7h+: <b>${pct(link.normal_rate)}</b> (${link.normal_days} days).</p>`;
+}
+
 async function loadReadiness() {
   const data = await api("/api/readiness");
   const root = $("#readiness-body");
-  const zoneClass =
-    data.acwr_zone === "sweet_spot"
-      ? "zone-sweet"
-      : data.acwr_zone === "danger"
-        ? "zone-danger"
-        : "zone-moderate";
   const statusClass = `ready-hero is-${escapeText(data.status || "unknown")}`;
   const formLabel = {
-    rising: "Rising vs your baseline",
-    holding: "Holding vs your baseline",
-    fading: "Soft vs your baseline",
+    rising: "Rising",
+    holding: "Holding",
+    fading: "A bit soft",
     unknown: "Need more rounds",
-  }[data.form_signal] || data.form_signal || "—";
-  const loadLabel = {
-    taper_ready: "Freshening / taper band",
-    sweet: "Sensible training load",
-    high: "High vs chronic",
-    low: "Low vs chronic",
-    unknown: "Insufficient recent workload data",
-  }[data.load_signal] || data.load_signal || "—";
-
-  let spark = "";
-  if (data.series?.length) {
-    const loads = data.series.map((s) => s.workload);
-    const max = Math.max(...loads, 1);
-    spark = `<div class="spark" title="Daily workload">${loads
-      .map((w) => `<span style="height:${Math.max(8, (w / max) * 100)}%"></span>`)
-      .join("")}</div>`;
-  }
+  }[data.form_signal] || "—";
+  const loadLabel = data.planned_break && data.load_signal === "low"
+    ? "Planned break"
+    : {
+        taper_ready: "Freshening",
+        sweet: "Sensible",
+        high: "High — ease off",
+        low: "Low",
+        unknown: "Building history",
+      }[data.load_signal] || "—";
+  const ratio = data.week_ratio;
+  const loadHint = data.workload_sufficient
+    ? `${data.week_shells ?? 0} shells this week · ${Math.round(data.four_week_avg ?? 0)} weekly avg${ratio != null ? ` (${ratio.toFixed(2)}×)` : ""}`
+    : `${data.workload_logged_days ?? 0} of 28 days of history`;
+  const w = data.wellness || {};
+  const wellLabel = { below: "Below normal", watch: "Watch", normal: "Normal", none: "Not done" }[w.status || "none"];
 
   root.innerHTML = `
     <section class="panel ${statusClass}">
@@ -3916,38 +4129,74 @@ async function loadReadiness() {
       <h2 class="ready-status-label">${escapeText(data.status_label || "—")}</h2>
       <p class="ready-detail">${escapeText(data.status_detail || "")}</p>
     </section>
+    ${renderCheckinCard(w)}
     <div class="metric-row">
       <article class="metric">
         <p class="metric-label">Form</p>
         <p class="metric-value ready-signal">${escapeText(formLabel)}</p>
-        <p class="metric-hint">${pct(data.short_term_rate)} last 5 · ${pct(data.long_term_rate)} last 25</p>
+        <p class="metric-hint">Full rounds: ${pct(data.short_term_rate)} last 5 · ${pct(data.long_term_rate)} last 25</p>
       </article>
       <article class="metric">
         <p class="metric-label">Load</p>
-        <p class="metric-value ready-signal ${zoneClass}">${escapeText(loadLabel)}</p>
-        <p class="metric-hint">${data.workload_sufficient ? `ACWR ${fmt(data.acwr, 2)} · ${(data.acwr_zone || "—").replace("_", " ")}`
-          : `${data.workload_logged_days ?? 0}/28 days logged${data.workload_last_logged ? ` · last ${escapeText(data.workload_last_logged)}` : ""}`}</p>
+        <p class="metric-value ready-signal">${escapeText(loadLabel)}</p>
+        <p class="metric-hint">${escapeText(loadHint)}</p>
       </article>
       <article class="metric">
-        <p class="metric-label">Banister p(t)</p>
-        <p class="metric-value">${fmt(data.banister_p, 1)}</p>
-        <p class="metric-hint">Fitness − fatigue</p>
+        <p class="metric-label">Check-in</p>
+        <p class="metric-value ready-signal">${escapeText(wellLabel)}</p>
+        <p class="metric-hint">${w.flags?.length ? escapeText(w.flags.join(", ")) : "vs your own normal"}</p>
       </article>
     </div>
     <section class="panel">
-      <h2 class="panel-title">Signals</h2>
-      <ul class="diag-list">
-        <li><span>Form ratio (recent ÷ baseline)</span><span class="val">${fmt(data.rfr, 3)}</span></li>
-        <li><span>Form trend (last 10 rounds)</span><span class="val">${fmt(data.slope_form, 4)}</span></li>
-        <li><span>Taper fit (best near ACWR 0.95)</span><span class="val">${fmt(data.phi_taper, 3)}</span></li>
-      </ul>
-      <p class="panel-note muted">Judged against your own baseline — not a /100 grade. High-90s shooters often sit at “Holding strong.”</p>
-      ${spark || `<p style="color:var(--muted);margin:0.75rem 0 0">No training loads yet — add one below.</p>`}
+      <h2 class="panel-title">Training load</h2>
+      ${renderLoadChart(data.series)}
+      <p class="panel-note muted">Counted automatically from the shots you log. Add lessons or unlogged shooting below.</p>
+      ${renderSleepLink(w.sleep_link)}
+      <details class="plan-fold">
+        <summary>Model numbers</summary>
+        <ul class="diag-list">
+          <li><span>Recent ÷ baseline form (last 5 ÷ last 25)</span><span class="val">${fmt(data.rfr, 3)}</span></li>
+          <li><span>Form trend per round (last 10)</span><span class="val">${fmt(data.slope_form, 4)}</span></li>
+          <li><span>Acute:chronic load (EWMA, 0.8–1.3 sensible)</span><span class="val">${fmt(data.acwr, 2)}</span></li>
+          <li><span>Fitness − fatigue (Banister)</span><span class="val">${fmt(data.banister_p, 1)}</span></li>
+        </ul>
+      </details>
     </section>`;
 
+  wireCheckin(root);
   if (!$("#load-date").value) {
     $("#load-date").value = new Date().toISOString().slice(0, 10);
   }
+}
+
+function wireCheckin(root) {
+  const card = $(".checkin-card", root);
+  if (!card) return;
+  async function save() {
+    const body = { checkin_date: card.dataset.date };
+    const sleep = $("#checkin-sleep", card).value;
+    if (sleep !== "") body.sleep_hours = Number(sleep);
+    $$(".checkin-btn.is-on", card).forEach((b) => {
+      body[b.dataset.key] = Number(b.dataset.val);
+    });
+    try {
+      await api("/api/checkins", { method: "POST", body: JSON.stringify(body) });
+      showToast("Check-in saved");
+      loadReadiness();
+    } catch (err) {
+      showToast(err.message || "Could not save check-in", true);
+    }
+  }
+  $$(".checkin-btn", card).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(`.checkin-btn[data-key="${btn.dataset.key}"]`, card).forEach((b) => {
+        b.classList.toggle("is-on", b === btn);
+        b.setAttribute("aria-checked", String(b === btn));
+      });
+      save();
+    });
+  });
+  $("#checkin-sleep", card).addEventListener("change", save);
 }
 
 $("#load-form")?.addEventListener("submit", async (e) => {

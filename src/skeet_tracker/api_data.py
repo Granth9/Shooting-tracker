@@ -201,6 +201,12 @@ def _workload_history(loads: list[sqlite3.Row], today: date) -> dict[str, Any]:
     }
 
 
+def _contrasts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    from skeet_tracker.readiness import contrasts
+
+    return contrasts(conn, date.today())
+
+
 def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     rounds = fetch_rounds(conn)
     shots = _rows(fetch_all_shots(conn))
@@ -275,8 +281,10 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
     comp_shots = [s for s in shots if s.get("event_type") != "drill"]
     diag = compute_diagnostics(comp_shots)
 
-    history = _workload_history(loads, date.today())
-    days, workloads = daily_workload_series(history["rows"])
+    from skeet_tracker.readiness import load_history
+
+    history = load_history(conn, date.today())
+    days, workloads = history["days"], history["loads"]
     last_acwr = None
     last_p = None
     if history["sufficient"]:
@@ -346,6 +354,7 @@ def dashboard_payload(conn: sqlite3.Connection) -> dict[str, Any]:
             "calm_rate": diag.calm_rate,
             "windy_rate": diag.windy_rate,
         },
+        "contrasts": _contrasts(conn),
         "readiness": {
             "prs": prs.prs,
             "status": prs.status,
@@ -675,41 +684,53 @@ def doubles_payload(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def readiness_payload(conn: sqlite3.Connection, *, today: date | None = None) -> dict[str, Any]:
-    loads = fetch_training_loads(conn)
+    """Peak shape from form (full rounds) + load (logged shells) + daily check-in."""
+    from skeet_tracker.readiness import (
+        load_history,
+        planned_break_note,
+        wellness_summary,
+    )
+
+    today = today or date.today()
     rounds = fetch_rounds(conn)
-    # PRS form from competition sessions
     comp = [r for r in rounds if r["event_type"] != "drill"]
     rates = round_hit_rates(comp)
-    history = _workload_history(loads, today or date.today())
-    days, workloads = daily_workload_series(history["rows"]) if history["sufficient"] else ([], [])
+    hist = load_history(conn, today)
+    days, workloads = hist["days"], hist["loads"]
     last_acwr = None
     last_p = None
     series: list[dict[str, Any]] = []
     if workloads:
         p_series = banister_performance(workloads, BanisterParams())
         acwrs = acwr_series(workloads)
-        last_p = p_series[-1]
-        last_acwr = acwrs[-1]
-        for d, w, p, a in list(zip(days, workloads, p_series, acwrs))[-21:]:
+        if hist["sufficient"]:
+            last_p = p_series[-1]
+            last_acwr = acwrs[-1]
+        for d, w, p, a in list(zip(days, workloads, p_series, acwrs))[-28:]:
             series.append(
-                {
-                    "date": d.isoformat(),
-                    "workload": w,
-                    "banister_p": p,
-                    "acwr": a,
-                }
+                {"date": d.isoformat(), "workload": w, "banister_p": p, "acwr": a}
             )
-    if not series:
-        series = [
-            {"date": row["load_date"], "workload": row["workload"], "banister_p": None, "acwr": None}
-            for row in history["rows"][-21:]
-        ]
     prs = compute_prs(rates, acwr=last_acwr, banister_p=last_p)
+    wellness = wellness_summary(conn, today)
+    break_note = planned_break_note(today)
+    detail = prs.status_detail
+    status, label = prs.status, prs.status_label
+    if break_note and prs.load_signal == "low":
+        status, label = "break", "On planned break"
+        detail = f"{break_note} — low load is expected, not a problem."
+    if wellness["status"] == "below":
+        detail += (
+            " Today's check-in is below your normal"
+            + (f" ({', '.join(wellness['flags'])})" if wellness["flags"] else "")
+            + " — keep the session, skip the extras."
+        )
+    elif wellness["status"] == "watch":
+        detail += f" Check-in: watch {', '.join(wellness['flags'])}."
     return {
         "prs": prs.prs,
-        "status": prs.status,
-        "status_label": prs.status_label,
-        "status_detail": prs.status_detail,
+        "status": status,
+        "status_label": label,
+        "status_detail": detail,
         "form_signal": prs.form_signal,
         "load_signal": prs.load_signal,
         "rfr": prs.rfr,
@@ -721,8 +742,13 @@ def readiness_payload(conn: sqlite3.Connection, *, today: date | None = None) ->
         "long_term_rate": prs.long_term_rate,
         "banister_p": prs.banister_p,
         "series": series,
-        "has_loads": bool(history["last_logged"]),
-        "workload_last_logged": history["last_logged"],
-        "workload_logged_days": history["logged_days"],
-        "workload_sufficient": history["sufficient"],
+        "has_loads": bool(workloads),
+        "workload_last_logged": hist["last"],
+        "workload_logged_days": len(days),
+        "workload_sufficient": hist["sufficient"],
+        "week_shells": hist.get("week_shells"),
+        "four_week_avg": hist.get("four_week_avg"),
+        "week_ratio": hist.get("week_ratio"),
+        "planned_break": break_note,
+        "wellness": wellness,
     }

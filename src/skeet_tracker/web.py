@@ -43,7 +43,6 @@ from skeet_tracker.plan import (
     move_plan_day,
     save_plan_drills,
     save_plan_session,
-    save_plan_stability,
     save_planner_prefs,
     set_coach_question,
     set_plan_settings,
@@ -169,6 +168,17 @@ class PlanSessionBody(BaseModel):
     rpe: Optional[int] = Field(default=None, ge=1, le=10)
     skipped: Optional[bool] = None
     clear_date_override: Optional[bool] = None
+    review: Optional[dict[str, str]] = None
+
+
+class CheckinBody(BaseModel):
+    checkin_date: date
+    sleep_hours: Optional[float] = Field(default=None, ge=0, le=16)
+    sleep_quality: Optional[int] = Field(default=None, ge=1, le=5)
+    energy: Optional[int] = Field(default=None, ge=1, le=5)
+    stress: Optional[int] = Field(default=None, ge=1, le=5)
+    soreness: Optional[int] = Field(default=None, ge=1, le=5)
+    notes: Optional[str] = None
 
 
 class PlanExtraDrillBody(BaseModel):
@@ -226,13 +236,6 @@ class PlanBlockReplaceBody(BaseModel):
 class PlanBlockBackupBody(BaseModel):
     week_start: str
     day_slot: int = Field(ge=1, le=14)
-
-
-class PlanStabilityBody(BaseModel):
-    week_start: str
-    slot: int = Field(ge=1, le=4)
-    notes: Optional[str] = None
-    completed: Optional[bool] = None
 
 
 class BallisticsBody(BaseModel):
@@ -388,6 +391,16 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         with get_connection(app.state.db_path) as conn:
             return doubles_payload(conn)
 
+    @app.post("/api/checkins")
+    def api_checkin_save(payload: CheckinBody) -> dict[str, Any]:
+        from skeet_tracker.readiness import save_checkin
+
+        with get_connection(app.state.db_path) as conn:
+            try:
+                return save_checkin(conn, payload.model_dump())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/readiness")
     def api_readiness() -> dict[str, Any]:
         with get_connection(app.state.db_path) as conn:
@@ -528,6 +541,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     rpe=payload.rpe,
                     skipped=payload.skipped,
                     clear_date_override=bool(payload.clear_date_override),
+                    review=payload.review,
                 )
                 # Ammo ledger: Complete charges only the remainder after linked saves
                 snap_for_ammo = session_json or prior.get("session_json")
@@ -729,26 +743,6 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     week_start=payload.week_start,
                     day_slot=payload.day_slot,
                 )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-
-    @app.post("/api/plan/stability")
-    def api_plan_stability(payload: PlanStabilityBody) -> dict[str, Any]:
-        try:
-            with get_connection(app.state.db_path) as conn:
-                status = save_plan_stability(
-                    conn,
-                    week_start=payload.week_start,
-                    slot=payload.slot,
-                    notes=payload.notes,
-                    completed=payload.completed,
-                )
-                plan = build_training_plan(conn)
-                return {
-                    "ok": True,
-                    "stability": status,
-                    "this_week": plan["this_week"],
-                }
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

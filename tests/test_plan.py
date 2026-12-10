@@ -456,8 +456,13 @@ def test_build_late_ramps_to_5_sessions(tmp_path):
     assert first["this_week"]["phase"] == "build"
     assert first["this_week"]["shoot_days"] == 0
     assert first["this_week"]["days"] == []
-    assert ramp["this_week"]["days"][0]["date"] == "2027-01-04"
-    assert ramp["this_week"]["days"][0]["day_type"] == "low"
+    # Jan 4 off; Jan 5–8 four mid days, then the Jan 9–12 lesson
+    days = ramp["this_week"]["days"]
+    assert [d["date"] for d in days[:4]] == [
+        "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08",
+    ]
+    assert [d["day_type"] for d in days[:4]] == ["mid"] * 4
+    assert [d["day_type"] for d in days[4:6]] == ["coach", "coach"]
     assert ramp["this_week"]["shoot_days"] >= 6
 
 
@@ -1411,51 +1416,6 @@ def test_session_draft_edit_before_complete(tmp_path):
         assert d2["session"]["steps"][0]["kind"] != "mobility"
 
 
-def test_stability_track(tmp_path):
-    from skeet_tracker.plan import save_plan_stability
-
-    db = tmp_path / "stab.db"
-    init_db(db)
-    with get_connection(db) as conn:
-        plan = build_training_plan(conn, today=date(2026, 11, 2))
-        stab = plan["this_week"]["stability"]
-        assert stab is not None
-        assert stab["sessions_per_week"] >= 1
-        assert len(stab["items"]) == stab["sessions_per_week"]
-        assert stab.get("minutes_per_session") == 15
-        assert stab["sessions_per_week"] == 3
-        assert len(stab["items"]) == 3
-        assert all(it.get("minutes") == 15 for it in stab["items"])
-        assert "~15 min" in (stab["items"][0].get("detail") or "")
-        assert "ideas" not in stab
-        assert stab["completed_count"] == 0
-        assert stab["items"][0]["completed"] is False
-
-        status = save_plan_stability(
-            conn,
-            week_start=plan["this_week"]["week_start"],
-            slot=1,
-            notes="Quiet hold felt steady",
-            completed=True,
-        )
-        assert status["completed"] is True
-        plan2 = build_training_plan(conn, today=date(2026, 11, 2))
-        stab2 = plan2["this_week"]["stability"]
-        assert stab2["items"][0]["completed"] is True
-        assert "Quiet hold" in stab2["items"][0]["notes"]
-        assert stab2["completed_count"] == 1
-
-        save_plan_stability(
-            conn,
-            week_start=plan["this_week"]["week_start"],
-            slot=1,
-            completed=False,
-        )
-        plan3 = build_training_plan(conn, today=date(2026, 11, 2))
-        assert plan3["this_week"]["stability"]["items"][0]["completed"] is False
-        assert "Quiet hold" in plan3["this_week"]["stability"]["items"][0]["notes"]
-
-
 def test_pre_taper_has_at_most_two_rounds():
     """Until taper: cold round (+ optional closer) — rest is drills."""
     soft = [
@@ -1775,3 +1735,38 @@ def test_append_extra_drill_preserves_existing_plan_steps(tmp_path):
             int(step.get("estimated_shots") or 0) for step in frozen["steps"]
         )
         assert result["day_slot"] == int(day["slot"])
+
+
+def test_weak_targets_ranked_by_targets_lost():
+    """Qualification targets outrank final-only ones at a similar gap."""
+    from skeet_tracker.plan import _target_impact
+
+    st4_rev_high = {"station": 4, "house": "high", "kind": "double", "bird": 2}
+    st5_final_only = {"station": 5, "house": "low", "kind": "double", "bird": 2}
+    q = _target_impact(st4_rev_high, 0.97, 0.92)
+    f = _target_impact(st5_final_only, 0.97, 0.92)
+    assert q["qual_appearances"] == 5 and q["lost_per_qual"] > 0
+    assert f["qual_appearances"] == 0 and f["lost_per_final"] > 0
+    assert q["impact"] > f["impact"]
+    # At or above average costs nothing
+    assert _target_impact(st4_rev_high, 0.97, 0.99)["impact"] == 0
+
+
+def test_session_review_roundtrip_and_carry_over(tmp_path):
+    from skeet_tracker.plan import fetch_plan_sessions, save_plan_session
+
+    db = tmp_path / "review.db"
+    init_db(db)
+    with get_connection(db) as conn:
+        save_plan_session(
+            conn, week_start="2027-01-04", day_slot=1, completed=True,
+            review={"worked": " hold point ", "cost": "", "next_time": "see bird 2", "junk": "x"},
+        )
+        stored = fetch_plan_sessions(conn, "2027-01-04")[1]["review"]
+        assert stored == {"worked": "hold point", "next_time": "see bird 2"}
+        # Saving notes alone keeps the review
+        save_plan_session(conn, week_start="2027-01-04", day_slot=1, notes="ok")
+        assert fetch_plan_sessions(conn, "2027-01-04")[1]["review"]["next_time"] == "see bird 2"
+        plan = build_training_plan(conn, today=date(2027, 1, 5))
+        assert plan["carry_over"]["text"] == "see bird 2"
+        assert plan["recent_reviews"][0]["worked"] == "hold point"

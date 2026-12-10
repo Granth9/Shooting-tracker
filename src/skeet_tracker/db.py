@@ -19,10 +19,32 @@ def _load_schema() -> str:
     raise FileNotFoundError("Could not locate relational skeet schema SQL")
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """``with get_connection(...)`` commits/rolls back AND closes at the outer block.
+
+    Plain sqlite3 connections only commit on ``with`` and stay open until garbage
+    collection. Nested ``with conn:`` transactions inside the outer block keep the
+    connection open; only the outermost exit closes it.
+    """
+
+    _depth = 0
+
+    def __enter__(self) -> "_ClosingConnection":
+        self._depth += 1
+        return super().__enter__()
+
+    def __exit__(self, exc_type, exc, tb):  # type: ignore[no-untyped-def]
+        result = super().__exit__(exc_type, exc, tb)
+        self._depth -= 1
+        if self._depth <= 0:
+            self.close()
+        return result
+
+
 def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     """Open a SQLite connection with foreign keys enabled and row factory set."""
     path = Path(db_path)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn

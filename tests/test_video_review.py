@@ -296,7 +296,7 @@ def test_duplicate_upload_is_refused(tmp_path, monkeypatch):
     assert again.status_code == 409
     assert "clip.mp4" in again.json()["detail"]
     # An older upload without a stored hash is hashed the first time it is checked.
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE video_reviews SET sha256 = NULL")
     assert client.post("/api/video-reviews?name=third.mp4&reference=true", content=body, headers=headers).status_code == 409
     other = client.post("/api/video-reviews?name=other.mp4&reference=true", content=body + b"x", headers=headers)

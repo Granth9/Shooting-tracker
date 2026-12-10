@@ -588,13 +588,13 @@ BUILTIN_MIDDLE_WALK_72 = (
     },
     {
         "template_id": "builtin-middle-walk-72-high",
-        "name": "Middle Walk · High (72 targets)",
+        "name": "Middle Walk · High (36)",
         "description": MIDDLE_WALK_72_DESC + " High house only (~36).",
         "blocks": MIDDLE_WALK_72_HIGH_BLOCKS,
     },
     {
         "template_id": "builtin-middle-walk-72-low",
-        "name": "Middle Walk · Low (72 targets)",
+        "name": "Middle Walk · Low (36)",
         "description": MIDDLE_WALK_72_DESC + " Low house only (~36).",
         "blocks": MIDDLE_WALK_72_LOW_BLOCKS,
     },

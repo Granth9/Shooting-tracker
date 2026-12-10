@@ -12,10 +12,10 @@ from typing import Any
 from skeet_tracker.api_data import target_breakdown
 from skeet_tracker.drills import BLOCK_KINDS, list_templates, save_template
 from skeet_tracker.ingest import fetch_all_shots
-from skeet_tracker.sequence import ISSF_SEQUENCE
+from skeet_tracker.sequence import ISSF_FINAL_36, ISSF_SEQUENCE
 
 DEFAULT_TARGET_DATE = "2027-02-06"
-DEFAULT_LESSON_START = "2027-01-10"
+DEFAULT_LESSON_START = "2027-01-09"
 DEFAULT_LESSON_END = "2027-01-12"
 DEFAULT_NEXT_COMP_START = "2027-05-24"
 DEFAULT_NEXT_COMP_END = "2027-05-28"
@@ -23,6 +23,8 @@ DEFAULT_AMMO_REMAINING = 9000  # shells on hand for the path to peak
 
 LOW_SHOTS = 150
 MID_SHOTS = 190
+MID_SHOTS_MIN = 180
+MID_SHOTS_MAX = 200
 HIGH_SHOTS_MIN = 250
 HIGH_SHOTS_MAX = 300
 HIGH_SHOTS_MID = 275
@@ -34,13 +36,15 @@ MIN_TRAINING_SHOTS = 130
 TRAVEL_PREP_DAYS = 4
 # Last high-volume home day ≥3 days before arrival (~72h practice gap + travel-fatigue consensus).
 LAST_HARD_BEFORE_ARRIVAL_DAYS = 3
-# Home volume around the coach lesson (lesson shells are separate ammo, ~1250–1500).
-LESSON_EXPECTED_SHELLS_MIN = 1250
-LESSON_EXPECTED_SHELLS_MAX = 1500
+# Home volume around the coach lesson (lesson shells are separate ammo).
+# Jan 9–12 lesson: ~20 boxes (500 shells) a day × 4 days.
+LESSON_SHELLS_PER_DAY = 500
+LESSON_EXPECTED_SHELLS_MIN = 1500
+LESSON_EXPECTED_SHELLS_MAX = 2000
 LESSON_VOLUME_SCALE = 0.70  # home days during lesson week(s)
 LESSON_FLANK_SCALE = 0.80  # week before / week after lesson block
 HIGH_RPE_VOLUME_SCALE = 0.85
-MATCH_SHOTS = 161  # 5×25 stranger match + 36 finals ladder (home meet shape)
+MATCH_SHOTS = 161  # 5×25 match + 36 finals ladder (home meet shape)
 DUAL_PEAK_SHOTS = 136  # 4×25 qual + 36 finals ladder (dress stays full 125+finals)
 DRESS_SHOTS = 161  # 125 qual + 36 finals ladder
 QUAL_125_SHOTS = 125
@@ -90,8 +94,14 @@ FOCUS_PRIMARY_MIN_TARGETS = 16
 FOCUS_PAIR_MAX = 15  # hard cap on soft-focus pairs (reps, not targets)
 # Soft targets that look fixed in the recent window drop off (don't grind recovered work).
 SOFT_RECOVERED_LOOKBACK_DAYS = 14
-SOFT_RECOVERED_MIN_N = 10
+SOFT_RECOVERED_MIN_N = 30  # need real reps before calling a weak target fixed
 SOFT_RECOVERED_MIN_HR = 0.95
+# Weak = hit rate credibly below your field average (95% Wilson upper bound).
+SOFT_WILSON_Z = 1.96
+# Rank weak targets by targets lost: qualification (5×25) first, final half-weight
+# (you have to make the final before final-only targets can cost you).
+QUAL_ROUNDS = 5
+FINAL_IMPACT_WEIGHT = 0.5
 # Athlete calendar constraints (path to Feb 2027 meet)
 # Coach mid-season rest (Thanksgiving → Christmas): protect Feb peak — don't peak in Nov.
 # Research (ISSF/NSRA-style periodization): ~2–3+ weeks active recovery between blocks;
@@ -114,6 +124,14 @@ AVAILABILITY_CAPS: list[dict[str, Any]] = [
         "compensate_extra_sessions": 0,
         "compensate_volume": 1.0,
     },
+    {
+        "start": date(2027, 1, 4),
+        "end": date(2027, 1, 4),
+        "max_sessions": 0,
+        "label": "Jan 4 off — first live day back is Jan 5",
+        "compensate_extra_sessions": 0,
+        "compensate_volume": 1.0,
+    },
 ]
 
 # Standing Middle Walk on every non-match training day until the Dec trip break.
@@ -129,11 +147,22 @@ MIDDLE_WALK_TEMPLATE_IDS: tuple[str, ...] = (
 
 # First few days back after the long break: light volume only.
 # Then immediately ramp to 6×/wk — short window into February.
-RETURN_FROM_BREAK_START = date(2027, 1, 4)
-RETURN_FROM_BREAK_END = RETURN_FROM_BREAK_START + timedelta(days=3)
+RETURN_FROM_BREAK_START = date(2027, 1, 5)  # Jan 4 off; first live day Jan 5
+RETURN_FROM_BREAK_END = date(2027, 1, 8)  # last home day before the Jan 9–12 lesson
 RETURN_FROM_BREAK_SCALE = 0.85
 RETURN_DAY = RETURN_FROM_BREAK_START  # first live day back — short, ISSF only
 RETURN_DAY_SCALE = 0.70  # extra cut on top of return-week scale
+# Athlete-set day types that override the generated week (calendar-fixed).
+# Jan 5–8: four full mid days at home right before the 4-day lesson.
+FIXED_DAY_TYPES: dict[date, str] = {
+    # Pre-break: extra high day Fri, match is the last session (clean benchmark)
+    date(2026, 12, 11): "high",
+    date(2026, 12, 14): "match",
+    date(2027, 1, 5): "mid",
+    date(2027, 1, 6): "mid",
+    date(2027, 1, 7): "mid",
+    date(2027, 1, 8): "mid",
+}
 VARIATION_RESUME = RETURN_DAY + timedelta(days=2)  # first day target variation is allowed again
 # Late sharpen (week before taper): ISSF targets every day
 ISSF_LOCK_WEEKS_LEFT = 3.0
@@ -314,13 +343,8 @@ def _return_from_break_scale(week_start: date) -> tuple[float, str | None]:
 def _peak_load_scale(phase: str, weeks_left: float) -> tuple[float, str | None]:
     """Crest early–mid January, then progressive cut into Peak #1 (research taper)."""
     if phase == "sharpen" and weeks_left <= 3.0:
-        return (
-            LATE_SHARPEN_VOLUME_SCALE,
-            (
-                f"Late sharpen — ~{int(round(LATE_SHARPEN_VOLUME_SCALE * 100))}% shells · "
-                "pressure/sims up (volume crest was early–mid January)"
-            ),
-        )
+        # Last week before the taper: full volume, more pressure / match sims
+        return 1.0, "Last week before taper — full volume · pressure + match sims up"
     if phase == "taper":
         return (
             TAPER_WEEK_VOLUME_SCALE,
@@ -439,22 +463,32 @@ def ensure_plan_sessions_table(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE plan_sessions ADD COLUMN ammo_debited INTEGER NOT NULL DEFAULT 0"
         )
-
-
-def ensure_plan_stability_table(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS plan_stability (
-            week_start TEXT NOT NULL,
-            slot INTEGER NOT NULL,
-            completed INTEGER NOT NULL DEFAULT 0,
-            notes TEXT NOT NULL DEFAULT '',
-            completed_at TEXT,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (week_start, slot)
+    if "review_json" not in cols:
+        conn.execute(
+            "ALTER TABLE plan_sessions ADD COLUMN review_json TEXT NOT NULL DEFAULT '{}'"
         )
-        """
-    )
+
+
+# Post-session review: three short answers (self-regulated learning loop).
+REVIEW_FIELDS: tuple[str, ...] = ("worked", "cost", "next_time")
+REVIEW_MAX_CHARS = 280
+
+
+def _clean_review(raw: Any) -> dict[str, str]:
+    """Keep only the three known answers, trimmed; drop empty ones."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in REVIEW_FIELDS:
+        val = str(raw.get(key) or "").strip()[:REVIEW_MAX_CHARS]
+        if val:
+            out[key] = val
+    return out
 
 
 def fetch_plan_sessions(
@@ -464,7 +498,7 @@ def fetch_plan_sessions(
     rows = conn.execute(
         """
         SELECT day_slot, completed, notes, completed_at, session_json, rpe, skipped,
-               date_override, ammo_debited
+               date_override, ammo_debited, review_json
         FROM plan_sessions
         WHERE week_start = ?
         """,
@@ -485,28 +519,7 @@ def fetch_plan_sessions(
             "ammo_debited": int(r["ammo_debited"] or 0)
             if "ammo_debited" in keys
             else 0,
-        }
-    return out
-
-
-def fetch_plan_stability(
-    conn: sqlite3.Connection, week_start: str
-) -> dict[int, dict[str, Any]]:
-    ensure_plan_stability_table(conn)
-    rows = conn.execute(
-        """
-        SELECT slot, completed, notes, completed_at
-        FROM plan_stability
-        WHERE week_start = ?
-        """,
-        (week_start,),
-    ).fetchall()
-    out: dict[int, dict[str, Any]] = {}
-    for r in rows:
-        out[int(r["slot"])] = {
-            "completed": bool(r["completed"]),
-            "notes": r["notes"] or "",
-            "completed_at": r["completed_at"],
+            "review": _clean_review(r["review_json"] if "review_json" in keys else None),
         }
     return out
 
@@ -526,6 +539,7 @@ def save_plan_session(
     clear_date_override: bool = False,
     commit: bool = True,
     moving: bool = False,
+    review: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Upsert notes and/or completion for a planned day slot.
 
@@ -581,6 +595,9 @@ def save_plan_session(
         rpe_val = int(rpe)
     elif completed is False:
         rpe_val = None
+    review_val = existing.get("review") or {}
+    if review is not None:
+        review_val = _clean_review(review)
     override = existing.get("date_override")
     if clear_date_override or is_skipped:
         override = None
@@ -594,10 +611,11 @@ def save_plan_session(
         """
         INSERT INTO plan_sessions (
             week_start, day_slot, completed, notes, completed_at, session_json,
-            rpe, skipped, date_override, updated_at
+            rpe, skipped, date_override, review_json, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(week_start, day_slot) DO UPDATE SET
+            review_json = excluded.review_json,
             completed = excluded.completed,
             notes = excluded.notes,
             completed_at = excluded.completed_at,
@@ -617,12 +635,14 @@ def save_plan_session(
             rpe_val,
             1 if is_skipped else 0,
             override,
+            json.dumps(review_val),
             now,
         ),
     )
     if commit:
         conn.commit()
     return {
+        "review": review_val,
         "week_start": week_start,
         "day_slot": day_slot,
         "completed": is_done,
@@ -633,6 +653,38 @@ def save_plan_session(
         "date_override": override,
         "frozen": bool(snap),
     }
+
+
+def fetch_recent_reviews(
+    conn: sqlite3.Connection, *, limit: int = 6
+) -> list[dict[str, Any]]:
+    """Latest session reviews (newest first) across all weeks."""
+    ensure_plan_sessions_table(conn)
+    rows = conn.execute(
+        """
+        SELECT week_start, day_slot, completed_at, updated_at, review_json
+        FROM plan_sessions
+        WHERE review_json IS NOT NULL AND review_json NOT IN ('', '{}')
+        ORDER BY COALESCE(completed_at, updated_at) DESC
+        LIMIT ?
+        """,
+        (int(limit),),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        review = _clean_review(r["review_json"])
+        if not review:
+            continue
+        when = str(r["completed_at"] or r["updated_at"] or "")[:10]
+        out.append(
+            {
+                "week_start": r["week_start"],
+                "day_slot": int(r["day_slot"]),
+                "date": when,
+                **review,
+            }
+        )
+    return out
 
 
 def move_plan_day(
@@ -713,6 +765,7 @@ def move_plan_day(
                 conn, week_start=week_start, day_slot=dest, session_json=snapshot,
                 notes=notes, clear_date_override=True, clear_session=snapshot is None,
                 commit=False, moving=True,
+                review=logged.get(source, {}).get("review") or {},
             )
             conn.execute(
                 "UPDATE plan_sessions SET rpe = ?, ammo_debited = ? WHERE week_start = ? AND day_slot = ?",
@@ -737,52 +790,6 @@ def move_plan_day(
         "next_week": rebuilt.get("next_week"),
         "next_session": rebuilt.get("next_session"),
         "planner_decision": rebuilt.get("planner_decision"),
-    }
-
-
-def save_plan_stability(
-    conn: sqlite3.Connection,
-    *,
-    week_start: str,
-    slot: int,
-    notes: str | None = None,
-    completed: bool | None = None,
-) -> dict[str, Any]:
-    """Upsert notes and/or completion for an off-range stability session."""
-    ensure_plan_stability_table(conn)
-    _parse_date(week_start, "week_start")
-    if slot < 1 or slot > 4:
-        raise ValueError("stability slot must be 1–4")
-    existing = fetch_plan_stability(conn, week_start).get(slot, {})
-    note_text = existing.get("notes", "") if notes is None else (notes or "").strip()
-    is_done = existing.get("completed", False) if completed is None else bool(completed)
-    now = datetime.now().isoformat(sep=" ", timespec="seconds")
-    completed_at = existing.get("completed_at")
-    if completed is True:
-        completed_at = now
-    elif completed is False:
-        completed_at = None
-    conn.execute(
-        """
-        INSERT INTO plan_stability (
-            week_start, slot, completed, notes, completed_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(week_start, slot) DO UPDATE SET
-            completed = excluded.completed,
-            notes = excluded.notes,
-            completed_at = excluded.completed_at,
-            updated_at = excluded.updated_at
-        """,
-        (week_start, slot, 1 if is_done else 0, note_text, completed_at, now),
-    )
-    conn.commit()
-    return {
-        "week_start": week_start,
-        "slot": slot,
-        "completed": is_done,
-        "notes": note_text,
-        "completed_at": completed_at,
     }
 
 
@@ -868,10 +875,10 @@ DEFAULT_PLANNER_PREFS: dict[str, Any] = {
 # Visible checklist on Plan during the post-Christmas return window.
 RETURN_CHECKLIST: tuple[str, ...] = (
     "Light volume first — return scaling is on (don’t force a full high day).",
-    "Jan 4 return day is short. Variation resumes Jan 6.",
+    "Jan 4 off. Jan 5–8 are four mid days; Jan 5 stays ISSF targets only.",
     "Settle (Baseline) before soft grind — own gaps after you’re sharp again.",
-    "Lesson week is coming (Jan 10–12) — home volume will ease around it.",
-    "Match days stay stranger squad + finals; no soft installs on those days.",
+    "Lesson Jan 9–12 (~500 shells/day with coach) — the week after eases.",
+    "Match days: solo 125 + finals; no soft installs on those days.",
 )
 
 
@@ -1178,7 +1185,7 @@ def ensure_meet_form_snapshot(
         "label": match_day.get("label") or f"Day {slot}",
         "taken_at": today.isoformat(),
         "soft": _soft_snapshot_rows(soft),
-        "note": "Form photo locked before stranger match — compare after you Complete.",
+        "note": "Form photo locked before the match — compare after you Complete.",
     }
     snaps.append(snap)
     prefs["meet_snapshots"] = snaps[-12:]
@@ -1390,14 +1397,13 @@ def lesson_home_scale(
         return (
             LESSON_VOLUME_SCALE,
             (
-                f"lighter — lesson week (expect ~{LESSON_EXPECTED_SHELLS_MIN}–"
-                f"{LESSON_EXPECTED_SHELLS_MAX} shells with coach, separate ammo)"
+                f"lighter — lesson week (~{LESSON_EXPECTED_SHELLS_MIN}–"
+                f"{LESSON_EXPECTED_SHELLS_MAX} shells with coach · separate ammo, "
+                "not in your budget)"
             ),
         )
     if (week_start + timedelta(days=7)) in touch:
         return LESSON_FLANK_SCALE, "lighter — week before lesson"
-    if (week_start - timedelta(days=7)) in touch:
-        return LESSON_FLANK_SCALE, "lighter — recovery week after lesson"
     return 1.0, None
 
 
@@ -1537,6 +1543,17 @@ def _schedule_week_days(
         elif si < len(shoot):
             out.append((d, shoot[si]))
             si += 1
+    # Athlete-pinned dates the generated week didn't reach still get a (generated) day
+    used = {d for d, _ in out}
+    for d, t in sorted(FIXED_DAY_TYPES.items()):
+        if (
+            week_start <= d <= week_start + timedelta(days=6)
+            and d not in used
+            and d not in blocked
+            and len(out) < MAX_SESSIONS_PER_WEEK
+        ):
+            out.append((d, t))
+    out.sort(key=lambda x: x[0])
     return out
 
 
@@ -1545,12 +1562,15 @@ def _apply_return_and_lesson_recovery(
     *,
     lesson_end: date,
 ) -> list[tuple[date, str]]:
-    """Jan 4 return = low; day after lesson block = easy (no high/match)."""
+    """Athlete-fixed days first (Jan 5–8 mid); day after lesson = easy."""
     post_lesson = lesson_end + timedelta(days=1)
     out: list[tuple[date, str]] = []
     for d, t in schedule:
         if t == "coach":
             out.append((d, t))
+            continue
+        if d in FIXED_DAY_TYPES:
+            out.append((d, FIXED_DAY_TYPES[d]))
             continue
         if d == RETURN_DAY:
             out.append((d, "low"))
@@ -1620,7 +1640,11 @@ def estimate_path_shot_targets(
         return_scale, _ = _return_from_break_scale(cur)
         path_scale = min(lesson_scale, peak_scale, return_scale)
         week_shots = sum(
-            shot_target_for(t, scale=path_scale) for t in counted
+            shot_target_for(
+                t, scale=peak_scale if d in FIXED_DAY_TYPES else path_scale
+            )
+            for d, t in sched
+            if t not in ("coach", "on_site")
         )
         total += week_shots
         weeks.append(
@@ -1729,6 +1753,10 @@ def _compensation_for_week(week_start: date) -> tuple[int, float, str | None]:
     notes: list[str] = []
     for rule in AVAILABILITY_CAPS:
         if week_start not in _flank_week_starts(rule):
+            continue
+        if not int(rule.get("compensate_extra_sessions") or 0) and float(
+            rule.get("compensate_volume") or 1.0
+        ) <= 1.0:
             continue
         extra = max(extra, int(rule.get("compensate_extra_sessions") or 0))
         vol = max(vol, float(rule.get("compensate_volume") or 1.0))
@@ -1894,6 +1922,52 @@ def _recovered_soft_keys(shots: list[dict[str, Any]]) -> set[tuple[Any, ...]]:
     return recovered
 
 
+def _wilson_upper(hits: int, n: int, z: float = SOFT_WILSON_Z) -> float:
+    """Upper end of the 95% Wilson interval for a hit rate."""
+    if n <= 0:
+        return 1.0
+    p = hits / n
+    denom = 1 + z * z / n
+    centre = p + z * z / (2 * n)
+    margin = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)
+    return min(1.0, (centre + margin) / denom)
+
+
+def _target_key_of_slot(slot: Any) -> tuple[int, str, str, int | None]:
+    if slot.is_double and slot.pair_position in (1, 2):
+        return (int(slot.station), slot.target_house, "double", int(slot.pair_position))
+    return (int(slot.station), slot.target_house, "single", None)
+
+
+def _appearances() -> tuple[dict[tuple, int], dict[tuple, int]]:
+    """How often each target shows up per 125 qualification and per 36 final."""
+    qual: dict[tuple, int] = {}
+    for slot in ISSF_SEQUENCE:
+        k = _target_key_of_slot(slot)
+        qual[k] = qual.get(k, 0) + QUAL_ROUNDS
+    final: dict[tuple, int] = {}
+    for slot in ISSF_FINAL_36:
+        k = _target_key_of_slot(slot)
+        final[k] = final.get(k, 0) + 1
+    return qual, final
+
+
+def _target_impact(t: dict[str, Any], average: float, rate: float) -> dict[str, float]:
+    """Expected targets lost vs your average, per qualification and per final."""
+    qual, final = _appearances()
+    key = (int(t["station"]), (t.get("house") or "").lower(), t.get("kind"), t.get("bird"))
+    gap = max(0.0, average - rate)
+    lost_q = gap * qual.get(key, 0)
+    lost_f = gap * final.get(key, 0)
+    return {
+        "qual_appearances": qual.get(key, 0),
+        "final_appearances": final.get(key, 0),
+        "lost_per_qual": round(lost_q, 2),
+        "lost_per_final": round(lost_f, 2),
+        "impact": round(lost_q + FINAL_IMPACT_WEIGHT * lost_f, 3),
+    }
+
+
 def _soft_targets(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Soft = relatively weak vs peers (not raw miss count alone).
 
@@ -1946,22 +2020,27 @@ def _soft_targets(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Shrink toward mean — small n (often soft-focus volume) less dramatic
         return (hits + SOFT_SHRINK_PRIOR * mean_r) / (n + SOFT_SHRINK_PRIOR)
 
+    # Pooled field average (every shot counts once), not mean of per-target rates
+    total_n = sum(int(t["n"]) for t in targets)
+    pooled = sum(int(t["hits"]) for t in targets) / total_n if total_n else mean_r
+    _ = median_r
     soft: list[dict[str, Any]] = []
     for t in targets:
-        a = adj_hr(t)
-        # Relatively low vs peers, or clearly below median with real misses
-        if a <= median_r - 0.04 or (a < mean_r and int(t.get("misses") or 0) >= 2):
+        # Weak only when even the optimistic end of its rate is below average:
+        # a 2-miss blip on 77 tries isn't weak; 25/30 is.
+        if _wilson_upper(int(t["hits"]), int(t["n"])) < pooled:
             soft.append(t)
     if not soft:
         soft = sorted(targets, key=adj_hr)[:3]
 
-    soft.sort(
-        key=lambda t: (
-            0 if t.get("kind") == "double" else 1,  # pairs first
-            adj_hr(t),
-            -int(t.get("misses") or 0),
-        )
-    )
+    # Score = targets lost per qualification + half of targets lost per final,
+    # using the shrunk rate so small samples aren't over-ranked.
+    for t in soft:
+        t.update(_target_impact(t, pooled, adj_hr(t)))
+    # Targets that never appear in a qualification or final (drill-only) drop out
+    scored = [t for t in soft if t["impact"] > 0]
+    soft = scored or soft
+    soft.sort(key=lambda t: (-t["impact"], adj_hr(t)))
     # Keep pairs primary, but always reserve a slot for the softest single so
     # foundation work isn't crowded out by pair misses.
     pairs = [t for t in soft if t.get("kind") == "double"]
@@ -2107,7 +2186,16 @@ def _why_target(t: dict[str, Any]) -> str:
         order = "reverse " if t.get("order") == "reverse" else ""
         label = f"Station {t['station']} {order}{house}, {bird} bird"
     if n:
-        return f"{label} is {hits}/{n}"
+        out = f"{label} is {hits}/{n}"
+        if t.get("impact") is not None:
+            bits = []
+            if t.get("lost_per_qual"):
+                bits.append(f"~{t['lost_per_qual']:.2f} targets per 125 qual")
+            if t.get("lost_per_final"):
+                bits.append(f"~{t['lost_per_final']:.2f} per final")
+            if bits:
+                out += " · costs " + " and ".join(bits)
+        return out
     return f"{label} needs work"
 
 
@@ -2543,8 +2631,24 @@ def _is_middle_walk_drill(drill: dict[str, Any] | str) -> bool:
     return name == "middle walk" or name.startswith("middle walk")
 
 
-def _find_middle_walk_drill(drills: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Find the full 72-target Middle Walk, including a saved equivalent."""
+def _find_middle_walk_drill(
+    drills: list[dict[str, Any]], session_date: date | None = None
+) -> dict[str, Any] | None:
+    """Middle Walk for the day: 36 low / 36 high halves, alternating by date.
+
+    Falls back to the full 72-target walk when the halves aren't saved.
+    """
+    if session_date is not None:
+        side = "low" if session_date.toordinal() % 2 == 0 else "high"
+        half = next(
+            (
+                drill for drill in drills
+                if str(drill.get("template_id") or "") == f"builtin-middle-walk-72-{side}"
+            ),
+            None,
+        )
+        if half is not None:
+            return half
     return next(
         (
             drill for drill in drills
@@ -2987,164 +3091,8 @@ def _qual_final_break_step() -> dict[str, Any]:
 
 ATTENTION_CUE = (
     "Between stations: let attention drift on purpose, then switch on as your turn nears "
-    "(OSK — you cannot stay 100% on for a full squad round)."
+    "(OSK — you cannot stay 100% on for a full round)."
 )
-
-
-# Off-range menu — rotate prescriptions; full list shown as swap-ins.
-STABILITY_IDEAS: list[dict[str, str]] = [
-    {
-        "title": "Balance · eyes-open + scap",
-        "detail": (
-            "Single-leg eyes-open 30s/side ×2 · scap wall slides ×8 · "
-            "band external rotation ×8/side · heel-toe walk 10 steps"
-        ),
-        "why": "Base quiet-gun stack: ankle/hip balance + scapular control.",
-    },
-    {
-        "title": "Balance · eyes-closed short",
-        "detail": (
-            "Single-leg eyes-closed 15–20s/side ×2 (spotter or wall nearby) · "
-            "scap squeezes ×10 · neck nods ×5"
-        ),
-        "why": "Removes visual crutches — closer to hold wobble under pressure.",
-    },
-    {
-        "title": "Quiet hold · empty gun / stick",
-        "detail": (
-            "Mount empty gun or broom · single-leg or narrow stance 20–30s · "
-            "quiet muzzle · soft eyes on a far mark · switch sides"
-        ),
-        "why": "Transfers balance into the mount without live fire fatigue.",
-    },
-    {
-        "title": "Anti-rotation · Pallof",
-        "detail": (
-            "Band Pallof press 8/side · hold 3s at full extension · "
-            "rib cage quiet · then heel-toe walk 8 steps"
-        ),
-        "why": "Core stiffness so swing doesn't leak into the torso.",
-    },
-    {
-        "title": "Floor core · bird dog / dead bug",
-        "detail": (
-            "Bird dog 6/side slow · dead bug 6/side · "
-            "exhale on reach · no low-back arch"
-        ),
-        "why": "Deep stability for long finals without taxing legs.",
-    },
-    {
-        "title": "Ankle / proprioception",
-        "detail": (
-            "Ankle alphabet each foot · single-leg on towel or foam 20s/side · "
-            "slow weight-shift in skeet stance 10/side"
-        ),
-        "why": "Foot quiet under the gun — less sway on stations 3–5.",
-    },
-    {
-        "title": "Scap + posture · YTW / wall angels",
-        "detail": (
-            "Wall angels ×8 · prone or standing Y-T-W ×6 each · "
-            "light band face pulls ×10"
-        ),
-        "why": "Upper-back endurance for long holds and finals blocks.",
-    },
-    {
-        "title": "Quiet feet · stance mimic",
-        "detail": (
-            "Skeet stance · slow weight rock heel↔toe 8/side · "
-            "pause mid · then 20s hold eyes soft on a far edge"
-        ),
-        "why": "Rehearses platform calm between stations.",
-    },
-    {
-        "title": "Carry · posture",
-        "detail": (
-            "Light farmer carry 20–30m (or suitcase one side then switch) · "
-            "tall ribs · soft jaw · then 30s single-leg hold"
-        ),
-        "why": "Upright carriage without gym fatigue.",
-    },
-    {
-        "title": "Light mobility finisher",
-        "detail": (
-            "Hip openers 30s/side · thoracic rotations ×6/side · "
-            "gentle neck side-bends ×5 — stop before stretch fatigue"
-        ),
-        "why": "Recovery day option when legs are cooked from volume.",
-    },
-]
-
-
-def _week_stability_plan(
-    *,
-    phase: str,
-    on_site: bool,
-    tech_freeze: bool,
-    week_index: int = 0,
-) -> dict[str, Any] | None:
-    """Off-range stability/balance — separate from shooting sessions.
-
-    ISSF physical-prep guidance: balance and scap work support gun quiet.
-    Scheduled beside range days, not inside them. Tracked per slot.
-    """
-    if on_site or (phase == "taper" and tech_freeze):
-        return None
-    if phase == "base":
-        sessions = 2
-        light = False
-        note = "2× this week · off-range · Complete each when done · not part of a shoot day"
-    elif phase == "build":
-        sessions = 2
-        light = False
-        note = (
-            "2× this week · off-range · keep away from heavy shoot days if legs "
-            "are cooked · Complete to track"
-        )
-    elif phase == "sharpen" and not tech_freeze:
-        sessions = 1
-        light = True
-        note = "1× light this week · off-range · stop before fatigue · Complete to track"
-    else:
-        return None
-
-    pool = STABILITY_IDEAS
-    light_pool = [
-        pool[1],  # eyes-closed short
-        pool[4],  # bird dog
-        pool[9],  # light mobility
-        pool[7],  # quiet feet
-    ]
-    items: list[dict[str, Any]] = []
-    for i in range(sessions):
-        if light:
-            pick = light_pool[(week_index + i) % len(light_pool)]
-            title = f"{pick['title']} (light)"
-            detail = pick["detail"] + " — stop before fatigue"
-        else:
-            pick = pool[(week_index + i) % len(pool)]
-            title = pick["title"]
-            detail = pick["detail"]
-        items.append(
-            {
-                "slot": i + 1,
-                "label": f"Session {i + 1}",
-                "title": title,
-                "detail": detail,
-                "why": pick["why"],
-                "completed": False,
-                "notes": "",
-                "completed_at": None,
-            }
-        )
-
-    return {
-        "title": "Off-range · stability & balance",
-        "note": note,
-        "sessions_per_week": sessions,
-        "completed_count": 0,
-        "items": items,
-    }
 
 
 def _round_step(title: str, why: str, *, kind: str = "full_round") -> dict[str, Any]:
@@ -3157,6 +3105,79 @@ def _round_step(title: str, why: str, *, kind: str = "full_round") -> dict[str, 
         ),
         why=why,
     )
+
+
+# Solo pressure rules (no squad needed) — rotate week to week.
+SOLO_PRESSURE_RULES: tuple[tuple[str, str], ...] = (
+    (
+        "First miss ends it",
+        "Shoot until the first miss, then stop and log how far you got. "
+        "Beat that number next week.",
+    ),
+    (
+        "Restart on a miss",
+        "Any miss → restart from Station 1 (max 2 restarts, then shoot it out). "
+        "Score the last full attempt.",
+    ),
+)
+FIFTY_ROUND_FROM = date(2027, 1, 5)  # weekly 50-target round starts in January
+
+
+def _fifty_round_steps(rule_index: int) -> list[dict[str, Any]]:
+    """Two back-to-back scored 25s with one solo pressure rule."""
+    name, rule = SOLO_PRESSURE_RULES[rule_index % len(SOLO_PRESSURE_RULES)]
+    out = []
+    for i in (1, 2):
+        step = _step(
+            kind="full_round",
+            title=f"50-target round · {i} of 2 · {name}",
+            detail=(
+                "25-target ISSF round · straight into the next one, no break · "
+                f"{rule}"
+            ),
+            why=(
+                "Weekly 50: holds focus across two rounds like a meet day. "
+                "You shoot alone, so the rule supplies the pressure."
+            ),
+            role="match",
+        )
+        out.append(step)
+    return out
+
+
+def _reverse_pairs_block_steps(
+    *, day_type: str, skip_stations: set[int], tight: bool
+) -> list[dict[str, Any]]:
+    """Reverse doubles on 3 → 4 → 5 in sequence (your weakest pairs)."""
+    reps = 4 if tight else 6 if day_type == "high" else 5
+    blocks: list[dict[str, Any]] = []
+    stations = [st for st in (3, 4, 5) if st not in skip_stations]
+    for st in stations:
+        if st == 4:
+            # Station 4: half regular, half reverse — keeps 4 in the week
+            blocks += _blocks(4, "high_pair", reps // 2)
+            blocks += _blocks(4, "low_pair", reps - reps // 2)
+        else:
+            blocks += _blocks(st, "high_pair" if st == 5 else "low_pair", reps)
+    if not blocks:
+        return []
+    return [
+        _step(
+            kind="reverse",
+            title="Reverse pairs · Station " + " → ".join(str(st) for st in stations),
+            detail=(
+                _detail_for_blocks(blocks)
+                + " · shoot the stations in order · miss the 2nd bird → repeat that pair"
+            ),
+            why=(
+                "Reverse 2nd birds on 3 and 5 are your lowest hit rates (~80%); "
+                "Station 4 (regular + reverse) keeps the same timing in between."
+            ),
+            blocks=blocks,
+            template_id=f"{PLAN_PREFIX}reverse-3-4-5",
+            role="soft",
+        )
+    ]
 
 
 def _scored_round_count(steps: list[dict[str, Any]]) -> int:
@@ -3182,6 +3203,7 @@ def build_day_session(
     consider_names: tuple[str, ...] = (),
     session_date: date | None = None,
     short_high: bool = False,
+    fifty_rule: int | None = None,
 ) -> dict[str, Any]:
     """Build one session.
 
@@ -3224,10 +3246,9 @@ def build_day_session(
         and int(days_to_peak) <= 21
     )
     # Late low/mid stay under a full 125 match so match day stands out
-    if late_pressure and day_type == "low":
-        budget = min(budget, 105)
-    elif late_pressure and day_type == "mid":
-        budget = min(budget, 115)
+    # Mid days always land 180–200 (athlete's definition of a mid day)
+    if day_type == "mid":
+        budget = max(budget, MID_SHOTS_MIN + 5)
     gap_mode = _soft_gap_mode(
         soft_maintain=soft_maintain,
         late_pressure=late_pressure,
@@ -3252,7 +3273,7 @@ def build_day_session(
             "is_lesson": True,
             "estimated_shots": 0,
             "reason": (
-                "3-day coach lesson — no prescribed plan. After: log shells + "
+                "Coach lesson (~500 shells, ~20 boxes) — no prescribed plan. After: log shells + "
                 "what you worked on + what coach wants next (not shot-by-shot)."
             ),
             "steps": [
@@ -3449,6 +3470,10 @@ def build_day_session(
         )
     )
     used += 25
+    if fifty_rule is not None and not tech_freeze:
+        for step in _fifty_round_steps(fifty_rule):
+            steps.append(step)
+            used += step["estimated_shots"]
     station_shots = _issf25_station_shots()
     soft_stations: set[int] = set()
     is_taper = phase == "taper" or day_type == "taper"
@@ -3459,11 +3484,15 @@ def build_day_session(
         None,
     )
     middle_walk = (
-        _find_middle_walk_drill(user) if _standing_middle_walk_active(session_date) else None
+        _find_middle_walk_drill(user, session_date)
+        if _standing_middle_walk_active(session_date)
+        else None
     )
+    if is_taper:
+        baseline = None  # taper days = rounds + finals (+ a short touch)
     for opener, why in (
         (baseline, "Baseline settle — first drill after the cold round"),
-        (middle_walk, "Standing Middle Walk through the December break"),
+        (middle_walk, "Standing Middle Walk (36 · low and high alternate by day)"),
     ):
         if opener is None:
             continue
@@ -3491,7 +3520,9 @@ def build_day_session(
     miss_profile = _soft_miss_profile(primary)
     miss_prefer = _miss_type_prefer(miss_profile)
     pad_cap = 8
-    if late_pressure or (soft_maintain_eff and not openers_cue):
+    if late_pressure and day_type in ("mid", "high"):
+        max_saved = max(2, max_saved)  # last week before taper is a full week
+    elif late_pressure or (soft_maintain_eff and not openers_cue):
         max_saved = max(2, max_saved - 1) if day_type == "high" else 0
     elif openers_cue:
         pad_cap = 6 if day_type == "high" else 5
@@ -3506,11 +3537,32 @@ def build_day_session(
         finals = _finals_ladder_steps()
         finals_shots = sum(step["estimated_shots"] for step in finals)
         target = budget if tech_freeze else max(TAPER_SHOTS_MIN, budget - 15)
-        while used + finals_shots < target:
+        touch_target = primary or (soft[0] if soft else None)
+        touch_step = None
+        if touch_target:
+            st, kind = _target_to_kind(touch_target)
+            touch = _blocks(st, kind, 3 if kind.endswith("_pair") else 6)
+            touch_step = (
+                _step(
+                    kind="focus_drill",
+                    title=f"Station touch · {_focus_title(touch_target)}",
+                    detail=_detail_for_blocks(touch)
+                    + " · after finals, only if it felt off in the rounds — skip if fine",
+                    why="Taper: a short touch on a target you already know, not new technique",
+                    blocks=touch,
+                    template_id=f"{PLAN_PREFIX}taper-touch-{st}-{kind}",
+                    role="soft",
+                )
+            )
+        touch_shots = touch_step["estimated_shots"] if touch_step else 0
+        while used + finals_shots + touch_shots < target:
             steps.append(_round_step("Scored round", "Match rhythm before finals"))
             used += 25
         steps.extend(finals)
         used += finals_shots
+        if touch_step:
+            steps.append(touch_step)
+            used += touch_shots
     elif primary:
         related = None
         if primary.get("kind") != "single":
@@ -3580,26 +3632,27 @@ def build_day_session(
         not is_taper
         and not tech_freeze
         and phase == "sharpen"
-        and reverse_soft
-        and not any(step["kind"] == "reverse" for step in steps)
+        and (day_type in ("mid", "high") or reverse_soft)
     ):
-        reverse_drill = _blocks(3, "low_pair", 3) + _blocks(5, "high_pair", 3)
-        step = _step(
-            kind="reverse",
-            title="Reverse · Station 3 then 5",
-            detail=_detail_for_blocks(reverse_drill),
-            why="Reverse focus from recent results",
-            blocks=reverse_drill,
-            template_id=f"{PLAN_PREFIX}reverse-3-5",
-            role="soft",
-        )
-        steps.append(step)
-        used += step["estimated_shots"]
-        soft_stations.update(_stations_in_blocks(reverse_drill))
-        _add_blocks_to_station_shots(station_shots, reverse_drill)
+        # Stations already getting a reverse focus block today are skipped here
+        done = {
+            st
+            for step in steps
+            if step["kind"] == "reverse"
+            for st in _stations_in_blocks(step.get("blocks") or [])
+        }
+        for step in _reverse_pairs_block_steps(
+            day_type=day_type,
+            skip_stations=done,
+            tight=late_pressure or day_type not in ("mid", "high"),
+        ):
+            steps.append(step)
+            used += step["estimated_shots"]
+            soft_stations.update(_stations_in_blocks(step["blocks"]))
+            _add_blocks_to_station_shots(station_shots, step["blocks"])
 
     light_low_pressure = day_type == "low" and phase in ("base", "build")
-    late_light = late_pressure and day_type in ("low", "mid")
+    late_light = late_pressure and day_type == "low"
     want_pressure = (
         not tech_freeze
         and (is_taper or phase == "sharpen" or day_type in ("high", "mid") or light_low_pressure)
@@ -3628,7 +3681,10 @@ def build_day_session(
             and not _is_start_or_finish_strong(drill)
             and not any(word in drill["name"].casefold() for word in ("pressure", "clean"))
         ]
-        if max_saved and not (late_pressure or soft_maintain_eff):
+        if max_saved and (
+            not (late_pressure or soft_maintain_eff)
+            or (late_pressure and day_type in ("mid", "high"))
+        ):
             max_saved = min(pad_cap, max_saved + 2)
         for _ in range(max_saved):
             remaining = glue_budget - used
@@ -3806,8 +3862,38 @@ def build_day_session(
                 used += per * pressure_streak
 
     # Final glue trim if closer still pushed late light days past the match contrast band
-    if late_pressure and day_type in ("low", "mid") and used > budget:
+    if late_pressure and day_type == "low" and used > budget:
         steps, used = _trim_glue_to_budget(steps, budget)
+
+    # Mid days always 180–200 (athlete's rule beats "shortfall over filler").
+    floor = MID_SHOTS_MIN
+    if day_type == "mid" and not is_taper and not tech_freeze:
+        if day_type == "mid" and used > MID_SHOTS_MAX:
+            steps, used = _trim_glue_to_budget(steps, MID_SHOTS_MAX)
+        top_n = 0
+        while used < floor and top_n < 3:
+            top_n += 1
+            vst = min(range(1, 8), key=lambda st: station_shots.get(st, 0))
+            pairs = min(FOCUS_PAIR_MAX, -(-(floor + 4 - used) // 2))
+            top_blocks = _blocks(vst, _pair_kind_for_station(vst, None), pairs)
+            top_step = _step(
+                kind="focus_drill",
+                title=f"Volume pairs · Station {vst}",
+                detail=_detail_for_blocks(top_blocks)
+                + " · field glue — fills the day to its planned size · Miss → repeat",
+                why="This station has the least coverage today",
+                blocks=top_blocks,
+                template_id=f"{PLAN_PREFIX}mid-topup-{vst}-{top_n}",
+                template_name=f"Plan · Volume pairs St {vst}",
+                role="glue",
+            )
+            close_i = next(
+                (i for i, st in enumerate(steps) if st.get("role") == "close"),
+                len(steps),
+            )
+            steps.insert(close_i, top_step)
+            used += top_step["estimated_shots"]
+            _add_blocks_to_station_shots(station_shots, top_blocks)
 
     role_counts: dict[str, int] = {}
     for s in steps:
@@ -3886,8 +3972,8 @@ def _week_day_types(
         if weeks_left > 3.0:
             types = ["mid", "mid", "high", "low", "match", "high"]
         else:
-            # Late sharpen: ONE full 125 match (stands out vs light maintain days), one high
-            types = ["low", "mid", "low", "match", "mid", "high"]
+            # Last week before taper: still a full week (athlete can shoot more)
+            types = ["mid", "mid", "low", "match", "mid", "high"]
     elif phase == "build" and weeks_left <= 7:
         types = ["low", "mid", "mid", "mid", "high"]
     elif phase == "build":
@@ -4162,12 +4248,38 @@ def build_week_plan(
             for j, slot_n in enumerate(recipients):
                 makeup_by_slot[slot_n] = each + (1 if j < rem else 0)
 
+    # One 50-target round a week from January: the high day, else a mid that
+    # isn't the day before a lesson.
+    fifty_slot: int | None = None
+    if not on_site and phase in ("build", "sharpen") and week_end >= FIFTY_ROUND_FROM:
+        coach_days = {d for d, t in schedule if t == "coach"}
+        cands = [
+            (i, d, t)
+            for i, (d, t) in enumerate(schedule)
+            if d >= FIFTY_ROUND_FROM and d != RETURN_DAY and t in ("high", "mid")
+        ]
+        for want in ("high", "mid"):
+            pick = next(
+                (
+                    i
+                    for i, d, t in cands
+                    if t == want and (d + timedelta(days=1)) not in coach_days
+                ),
+                None,
+            )
+            if pick is not None:
+                fifty_slot = pick
+                break
+
     this_monday = monday_of(today)
     days: list[dict[str, Any]] = []
     for i, (day_date, dtype) in enumerate(schedule):
         is_lesson = dtype == "coach"
         day_scale = 1.0 if is_lesson or dtype == "on_site" else scale
-        if day_date == RETURN_DAY and not is_lesson:
+        if day_date in FIXED_DAY_TYPES and not is_lesson:
+            # Athlete-set full days: no lesson-week / return-week trim
+            day_scale = min(volume_scale, peak_scale)
+        elif day_date == RETURN_DAY and not is_lesson:
             day_scale = day_scale * RETURN_DAY_SCALE
         # After dress rehearsal: go short (research: sim then light)
         if (
@@ -4212,6 +4324,7 @@ def build_week_plan(
             consider_names=consider_names,
             session_date=day_date,
             short_high=bool(short_high),
+            fifty_rule=week_index if i == fifty_slot else None,
         )
         # Track picks so later days in the same build stay diverse
         if week_used_ids is not None:
@@ -4234,8 +4347,8 @@ def build_week_plan(
             else "Dual-peak — Qual rounds → break → Finals ladder"
             if dtype == "dual_peak"
             else (
-                "Match day — STRANGER SQUAD · 5 rounds (125) → break → finals · "
-                "no re-shoots · no soft focus"
+                "Match day — solo · 5 rounds (125) → break → finals · "
+                "no re-shoots · no soft focus · say your target score before round 1"
                 + (
                     f" · {session.get('job_line')}"
                     if session.get("job_line")
@@ -4366,12 +4479,6 @@ def build_week_plan(
         "on_site_start": site_start.isoformat(),
         "tech_freeze": tech_freeze_week,
         "choke_week": week_choke,
-        "stability": _week_stability_plan(
-            phase=phase,
-            on_site=on_site,
-            tech_freeze=tech_freeze_week,
-            week_index=week_index,
-        ),
     }
 
 
@@ -4561,7 +4668,6 @@ def build_training_plan(
                 "shoot_days": 0,
                 "weekly_volume": 0,
                 "rest_note": "Break — plan May later",
-                "stability": None,
             },
             "active_week": None,
             "user_drills": [],
@@ -4709,6 +4815,7 @@ def build_training_plan(
         day["skipped"] = bool(status.get("skipped"))
         day["completed"] = bool(status.get("completed")) and not day["skipped"]
         day["session_notes"] = status.get("notes") or ""
+        day["review"] = status.get("review") or {}
         day["completed_at"] = status.get("completed_at")
         day["rpe"] = status.get("rpe")
         day["frozen"] = False
@@ -4751,19 +4858,6 @@ def build_training_plan(
         d["session"]["estimated_shots"] for d in this_week["days"]
     )
 
-    stab = this_week.get("stability")
-    if stab and stab.get("items"):
-        stab_logged = fetch_plan_stability(conn, this_monday.isoformat())
-        done_n = 0
-        for it in stab["items"]:
-            st = stab_logged.get(int(it["slot"]), {})
-            it["completed"] = bool(st.get("completed"))
-            it["notes"] = st.get("notes") or ""
-            it["completed_at"] = st.get("completed_at")
-            if it["completed"]:
-                done_n += 1
-        stab["completed_count"] = done_n
-
     # Next week preview (drafts + generated) — read-only in UI until that Monday
     next_monday = this_monday + timedelta(days=7)
     next_idx = next(
@@ -4794,6 +4888,7 @@ def build_training_plan(
             status = next_logged.get(day["slot"], {})
             day["completed"] = bool(status.get("completed"))
             day["session_notes"] = status.get("notes") or ""
+            day["review"] = status.get("review") or {}
             day["completed_at"] = status.get("completed_at")
             day["rpe"] = status.get("rpe")
             day["skipped"] = bool(status.get("skipped"))
@@ -4941,11 +5036,11 @@ def build_training_plan(
             "Standing Middle Walk on every non-match training day through Dec 14. "
             "Competition chokes from Dec 9. Trip break Dec 15–Jan 3 ZERO live fire "
             "(no dry-fire days in the app), "
-            "Jan 4 return → soft-gap mesocycle early Jan → lesson Jan 10–12 → "
+            "Jan 4 off → Jan 5–8 four mid days → lesson Jan 9–12 (~500/day) → "
             "volume crest early–mid Jan → late sharpen shells down/pressure up → "
             f"ISSF lock → progressive taper · dress ~{DRESS_BEFORE_PET_DAYS}d before PET → go short. "
             "Soft-gap maintain after lesson · makeup mid/low only · "
-            "home match = stranger squad + finals ladder every time. "
+            "home match = solo 125 + finals ladder · weekly 50-target round from Jan. "
             f"Lesson ~{LESSON_EXPECTED_SHELLS_MIN}–{LESSON_EXPECTED_SHELLS_MAX} shells "
             "(separate ammo). "
             f"Tech freeze last {TECH_FREEZE_DAYS}d."
@@ -4959,6 +5054,16 @@ def build_training_plan(
             coach_question=(prefs.get("open_coach_question") or {}).get("text"),
         ),
         "next_week": next_week,
+        "recent_reviews": (recent_reviews := fetch_recent_reviews(conn)),
+        # Last "one thing next time" — shown on your next session
+        "carry_over": next(
+            (
+                {"date": r["date"], "text": r["next_time"]}
+                for r in recent_reviews
+                if r.get("next_time")
+            ),
+            None,
+        ),
         "active_week": this_week,
         "path_chart": {
             "weeks": [
