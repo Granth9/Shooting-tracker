@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css?v=73" />
+  <link rel="stylesheet" href="/static/video-review.css?v=25" />
 </head>
 <body>
   <div class="atmosphere" aria-hidden="true"></div>
@@ -23,6 +24,7 @@
     <nav class="nav" role="tablist" aria-label="Main">
       <button type="button" class="nav-btn is-active" data-view="overview">Overview</button>
       <button type="button" class="nav-btn" data-view="plan">Plan</button>
+      <button type="button" class="nav-btn" data-view="video">Video Review</button>
       <button type="button" class="nav-btn" data-view="log">Log</button>
       <button type="button" class="nav-btn" data-view="results">Results</button>
       <button type="button" class="nav-btn" data-view="stations">Stations</button>
@@ -135,6 +137,8 @@
       </div>
       <div id="plan-body"></div>
     </section>
+
+    <section id="view-video" class="view" aria-label="Video review" hidden></section>
 
     <section id="view-results" class="view" aria-label="Competition results" hidden>
       <div class="hero-strip">
@@ -362,6 +366,7 @@
     <p>Local SQLite · Qual 25 · Final 36 (ISSF 2026) · Drills · <kbd>skeet ui</kbd></p>
   </footer>
 
-  <script src="/static/app.js?v=78" type="module"></script>
+  <script type="importmap">{"imports": {"three": "/static/vendor/three/three.module.js", "three/addons/": "/static/vendor/three/addons/"}}</script>
+  <script src="/static/app.js?v=88" type="module"></script>
 </body>
 </html>

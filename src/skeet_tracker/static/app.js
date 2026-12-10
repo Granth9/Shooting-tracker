@@ -1,3 +1,5 @@
+import { createVideoReview } from "./video-review.js?v=34";
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -179,7 +181,10 @@ async function api(path, opts) {
 }
 
 /* ---------- Navigation ---------- */
+const videoReview = createVideoReview({ api, showToast });
+
 function showView(name, logMode) {
+  if (name !== "video") videoReview.pause();
   $$(".view").forEach((v) => {
     const on = v.id === `view-${name}`;
     v.hidden = !on;
@@ -196,6 +201,7 @@ function showView(name, logMode) {
     stations: loadStations,
     doubles: loadDoubles,
     readiness: loadReadiness,
+    video: () => videoReview.open(logMode),
   };
   return loaders[name]?.();
 }
@@ -667,11 +673,17 @@ function renderNextSessionCard(data) {
         <strong>${escapeText(nxt.shot_label || "")}</strong>
         <span>~${nxt.estimated_shots ?? "—"} shots</span>
         ${startBtn}
+        ${canStart && nxt.week_start && nxt.day_slot ? videoReviewButton(nxt.week_start, nxt.day_slot) : ""}
         ${weatherBtn}
       </div>
     </header>
     ${summary ? `<ul class="plan-next-summary">${summary}</ul>` : ""}
   </section>`;
+}
+
+function videoReviewButton(weekStart, daySlot) {
+  return `<button type="button" class="btn btn-ghost"
+    data-video-week="${escapeText(weekStart)}" data-video-slot="${daySlot}">Video review</button>`;
 }
 
 function renderWeekPanel(week, key, { preview = false, offRangeOpen = false } = {}) {
@@ -848,6 +860,7 @@ function renderWeekPanel(week, key, { preview = false, offRangeOpen = false } = 
               </select>
             </label>
             <div class="plan-day-actions">
+              ${sessionSteps.length || day.completed ? videoReviewButton(week.week_start, day.slot) : ""}
               ${
                 day.completed
                   ? `<button type="button" class="btn btn-ghost btn-plan-complete">Undo</button>`
@@ -2164,6 +2177,12 @@ async function startPlanDrill(templateId, isCleanRun, cleanNeededVal) {
 
 $$(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => showView(btn.dataset.view));
+});
+$("#plan-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-video-week]");
+  if (button) {
+    showView("video", { week: button.dataset.videoWeek, slot: Number(button.dataset.videoSlot) });
+  }
 });
 $("#btn-goto-log")?.addEventListener("click", () => showView("log"));
 $$("[data-goto]").forEach((b) => {

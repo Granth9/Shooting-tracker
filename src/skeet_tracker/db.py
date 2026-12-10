@@ -177,10 +177,12 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
         from skeet_tracker.drills import ensure_builtin_templates
         from skeet_tracker.ingest import ensure_rounds_plan_link_columns
         from skeet_tracker.plan import ensure_plan_defaults
+        from skeet_tracker.video_review import ensure_video_reviews
 
         ensure_plan_defaults(conn)
         ensure_rounds_plan_link_columns(conn)
         ensure_builtin_templates(conn)
+        ensure_video_reviews(conn)
         conn.commit()
     return path
 

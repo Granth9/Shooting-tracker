@@ -56,6 +56,8 @@ from skeet_tracker.plan_block import (
     use_block_backup,
 )
 
+from skeet_tracker.video_review import create_video_router
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
@@ -252,6 +254,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Skeet Tracker", version="0.2.0")
     app.state.db_path = path
+    app.include_router(create_video_router(path.resolve()))
 
     class _NoStoreStatic(BaseHTTPMiddleware):
         async def dispatch(self, request, call_next):

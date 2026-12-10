@@ -723,6 +723,9 @@ def move_plan_day(
             "WHERE plan_week_start = ? AND plan_day_slot IN (?, ?)",
             (a_slot, b_slot, a_slot, week_start, a_slot, b_slot),
         )
+        from skeet_tracker.video_review import swap_review_sessions
+
+        swap_review_sessions(conn, week_start, a_slot, b_slot)
     rebuilt = build_training_plan(conn, today=today)
     status = fetch_plan_sessions(conn, week_start).get(a_slot, {})
     return {

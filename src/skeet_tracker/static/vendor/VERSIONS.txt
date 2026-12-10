@@ -1,0 +1,3 @@
+@mediapipe/tasks-vision 1.3.0 (Apache-2.0)
+pose_landmarker_heavy.task float16/latest, downloaded 2026-12-09
+three 0.187.0 (MIT)
